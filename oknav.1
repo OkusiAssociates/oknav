@@ -146,7 +146,9 @@ in hosts.conf. If no command is provided, starts an interactive shell.
 .TP
 .BR \-p ", " \-\-parallel
 Execute commands in parallel across all servers. Output is collected
-and displayed in server order after all complete.
+and displayed in server order after all complete. Each server's stdout
+goes to stdout and its stderr to stderr, the stderr following the
+stdout rather than interleaved with it.
 .TP
 .BR \-d ", " \-\-dir
 Preserve current working directory on remote servers. The directory

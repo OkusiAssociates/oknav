@@ -56,7 +56,7 @@ readonly _OKNAV_COMMON_LOADED=1
 
 # Global configuration
 ### VERSION managed by version
-declare -r VERSION=2.3.14
+declare -r VERSION=2.3.15
 ###
 
 # Set up runtime directory for temporary files

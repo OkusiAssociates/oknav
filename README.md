@@ -307,7 +307,7 @@ $ oknav uptime
  09:15:24 up 32 days, 14:55,  0 users,  load average: 0.08, 0.03, 0.01
 ```
 
-In parallel mode (`-p`), output is collected and displayed in server order after all complete. Each server's stdout and stderr are collected together and printed on stdout. In sequential mode a per-server timeout or exec message goes to stderr.
+In parallel mode (`-p`), output is collected and displayed in server order after all complete. Each server's stdout is printed on stdout and its stderr on stderr, so `oknav -p cmd > file` saves only command output, as in sequential mode. Within a server's block, its stderr follows its stdout rather than being interleaved with it. A per-server timeout or exec message goes to stderr in both modes.
 
 ## Development
 

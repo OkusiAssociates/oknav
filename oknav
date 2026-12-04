@@ -111,8 +111,8 @@ ensure_run_dir() {
 # report_timeout_error() - Emit human-readable message for timeout/exec codes
 # Args: server_alias exit_code
 # Outputs: descriptive message on stderr for codes 124/125/126/127 (nothing for
-#   others). In parallel mode stderr is captured with the server's output and
-#   printed with it, as every other message from that server is.
+#   others). In parallel mode stderr is captured apart from the server's
+#   output and replayed on stderr after it.
 # Called from both sequential and parallel execution paths
 # Returns: 0 always (safe for set -e callers via `|| ... ||:`)
 # ------------------------------------------------------------------------------
@@ -813,7 +813,8 @@ SERVER_OPTS+=(-c "$CONNECT_TIMEOUT")
 
 # ------------------------------------------------------------------------------
 # run_command() - Execute command on single server (parallel mode helper)
-# Captures output to "$RUN_DIR/$server" for ordered display after all complete.
+# Captures stdout to "$RUN_DIR/$server" and stderr to "$RUN_DIR/$server.err"
+# for ordered display after all complete.
 # Args: server command [args...]
 # Returns: 0 always (errors handled internally)
 # Timeout codes 124/125/126/127 are reported as output messages, not return codes
@@ -822,16 +823,16 @@ SERVER_OPTS+=(-c "$CONNECT_TIMEOUT")
 run_command() {
   local -- server=$1
   shift
-  local -- out="$RUN_DIR/$server"
+  local -- out="$RUN_DIR/$server" err="$RUN_DIR/$server.err"
 
-  # Capture all output (stdout + stderr) to the server's run-scoped file. The
-  # deterministic name lets the parent collect output without a reference
-  # marker; RUN_DIR is per-invocation so concurrent oknav runs never clash.
+  # Capture stdout and stderr to separate run-scoped files, so the parent can
+  # replay each on its own stream, as sequential mode does. The deterministic
+  # names let the parent collect output without a reference marker; RUN_DIR
+  # is per-invocation so concurrent oknav runs never clash.
   { echo "+++$server:"
     timeout "$TIMEOUT" sudo -- "$server" "${SERVER_OPTS[@]}" "$@" \
       || report_timeout_error "$server" "$?" ||:
-    echo
-  } &> "$out"
+  } > "$out" 2> "$err"
 }
 
 # ==============================================================================
@@ -858,12 +859,15 @@ if (( PARALLEL )); then
     wait "$pid" || failed_jobs+=1
   done
 
-  # Display outputs in server order (not completion order)
+  # Display outputs in server order (not completion order). Each server's
+  # stderr follows its stdout, on stderr, inside the same block.
   for server in "${SERVERS[@]}"; do
-    out="$RUN_DIR/$server"
+    out="$RUN_DIR/$server" err="$RUN_DIR/$server.err"
     if [[ -f $out ]]; then
       ((first)) && printf '\n' || first=1
       cat -s -- "$out"
+      [[ ! -s $err ]] || >&2 cat -s -- "$err"
+      echo
     else
       warn "Output file for ${server@Q} not found"
     fi

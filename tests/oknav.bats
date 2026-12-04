@@ -1286,6 +1286,37 @@ EOF
   assert_output_contains "Execution timeout"
 }
 
+@test "a parallel per-server timeout message goes to stderr, not stdout" {
+  setup_oknav_env ok0
+  create_mock_launcher ok0
+  create_mock_timeout 124
+  cd "$TEST_TEMP_DIR" || return 1
+  run bash -c './oknav -p uptime 2>/dev/null'
+  assert_output_not_contains "Execution timeout"
+  run bash -c './oknav -p uptime 2>&1 >/dev/null'
+  assert_output_contains "Execution timeout"
+}
+
+@test "parallel mode keeps each server's stdout on stdout and stderr on stderr" {
+  setup_oknav_env ok0 ok1
+  local -- name
+  for name in ok0 ok1; do
+    printf '#!/bin/bash\necho OUT-%s\n>&2 echo ERR-%s\n' "$name" "$name" > "${MOCK_BIN}/${name}"
+    chmod +x -- "${MOCK_BIN}/${name}"
+  done
+  cd "$TEST_TEMP_DIR" || return 1
+  run bash -c './oknav -p uptime 2>/dev/null'
+  ((status == 0))
+  assert_output_contains "OUT-ok0"
+  assert_output_not_contains "ERR-ok"
+  run bash -c './oknav -p uptime 2>&1 >/dev/null'
+  assert_output_contains "ERR-ok1"
+  assert_output_not_contains "OUT-ok"
+  # Together, each server's errors stay inside its own block, in server order
+  run ./oknav -p uptime
+  [[ $output == *"+++ok0:"*"OUT-ok0"*"ERR-ok0"*"+++ok1:"*"OUT-ok1"*"ERR-ok1"* ]]
+}
+
 @test "a failing server command still leaves a parallel run exiting 0" {
   setup_oknav_env ok0 ok1
   create_mock_launcher ok0 ok1
