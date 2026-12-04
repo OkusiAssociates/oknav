@@ -10,6 +10,8 @@
 #   2. Debug output (-D) shows the resolved RELAY value
 #   3. --no-relay disables relay regardless of other settings
 #   4. OKNAV_RELAY=none disables relay
+#   5. The relay is tried only when the connection fails, never after a
+#      command ran (real ssh to localhost; skipped where unavailable)
 #
 # Run: bats tests/relay.bats
 # ==============================================================================
@@ -151,6 +153,72 @@ run_relay_debug() {
   run ./ok0 --help
   ((status == 0))
   assert_output_contains "OKNAV_RELAY"
+}
+
+# ==============================================================================
+# Relay Only When The Connection Fails
+# ==============================================================================
+# ssh exits 255 both when it cannot connect and when an established session
+# ends badly. Only the first may be retried through the relay; retrying the
+# second runs the command twice. These tests use real ssh to localhost, since
+# ok_master calls /usr/bin/ssh by absolute path, and skip when that is not set
+# up. A relay of relay.invalid fails fast; a relay of localhost works.
+
+# Helper: skip unless key-based ssh to localhost works without prompting
+require_localhost_ssh() {
+  ssh -o BatchMode=yes -o ConnectTimeout=3 localhost true 2>/dev/null \
+    || skip 'needs key-based ssh to localhost'
+}
+
+# Helper: run ok0 (resolving to TARGET) through RELAY. Temp files go to a
+# private XDG_RUNTIME_DIR, so a test can check that none are left behind.
+run_with_relay() {
+  local target="$1" relay="$2"
+  shift 2
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "${target}  ok0"
+  export XDG_RUNTIME_DIR="${TEST_TEMP_DIR}/run"
+  mkdir -p "$XDG_RUNTIME_DIR"
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./ok0 --relay "$relay" "$@"
+}
+
+@test "remote exit 255 after connecting is not relayed" {
+  require_localhost_ssh
+  run_with_relay localhost relay.invalid 'exit 255'
+  ((status == 255))
+  assert_output_not_contains 'relaying via'
+}
+
+@test "remote command killed by a signal is not relayed" {
+  require_localhost_ssh
+  run_with_relay localhost relay.invalid 'kill -TERM $$'
+  ((status == 255))
+  assert_output_not_contains 'relaying via'
+}
+
+@test "a command ending with 255 runs once even when the relay works" {
+  require_localhost_ssh
+  local ran="${TEST_TEMP_DIR}/ran"
+  run_with_relay localhost localhost "echo run >> $(printf %q "$ran"); exit 255"
+  ((status == 255))
+  (($(wc -l < "$ran") == 1))
+}
+
+@test "a connection that fails is still relayed" {
+  require_localhost_ssh
+  run_with_relay nonexistent.invalid relay.invalid true
+  ((status == 255))
+  assert_output_contains 'relaying via relay.invalid'
+}
+
+@test "no temp directory is left behind, relayed or not" {
+  require_localhost_ssh
+  run_with_relay localhost relay.invalid true
+  ((status == 0))
+  run_with_relay localhost relay.invalid 'exit 255'
+  run_with_relay nonexistent.invalid relay.invalid true
+  [[ -z $(ls -A "${TEST_TEMP_DIR}/run") ]]
 }
 
 #fin

@@ -10,7 +10,7 @@ Lightweight SSH orchestration for multi-server environments.
 - **Host connectivity testing** with reachability checks
 - **Ad-hoc launchers** without config file editing
 - **Local-only restrictions** for host-specific access control
-- **Relay failover** on SSH connection failure via ProxyCommand (nc)
+- **Relay failover** on SSH connection failure via ProxyCommand (ssh -W)
 
 ## Quick Start
 
@@ -133,7 +133,7 @@ srv1 --no-relay uptime           # Disable relay failover
 
 ### Relay Failover
 
-When an SSH connection fails (exit code 255), ok_master can automatically retry through a relay host using ProxyCommand (nc). This is opt-in and machine-specific.
+When an SSH connection fails, ok_master can automatically retry through a relay host using ProxyCommand (`ssh -W`). This is opt-in and machine-specific. A command that ran and then failed is never re-run (see Behavior).
 
 **Resolution priority** (highest first):
 
@@ -147,7 +147,9 @@ When an SSH connection fails (exit code 255), ok_master can automatically retry 
 
 **relay.conf format**: First non-blank, non-comment line; first word is used as the SSH target (hostname, `user@host`, or SSH config Host name).
 
-**Behavior**: When no relay is configured, ok_master uses `exec ssh` with zero overhead (original behavior). When a relay is configured, it tries a direct connection first and only relays on exit code 255. Other exit codes pass through unchanged.
+**Behavior**: When no relay is configured, ok_master uses `exec ssh` with zero overhead (original behavior). When a relay is configured, it tries a direct connection first and relays only if that connection never came up. Other exit codes pass through unchanged.
+
+ssh exits 255 both when it cannot connect and when an established session ends badly: the remote command killed by a signal, or exiting 255 itself (an inner `ssh` that failed). Relaying the second case would run the command twice, so ok_master tells them apart with a marker that ssh's `LocalCommand` writes once connected and authenticated. With connection multiplexing (`ControlMaster`), ssh never runs `LocalCommand`, so any exit 255 still relays, as in earlier versions.
 
 **Examples**:
 

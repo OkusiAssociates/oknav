@@ -7,8 +7,9 @@
 # SSH connection handler invoked via symlinks. The symlink name (srv1, ok0,
 # etc.) is resolved through hosts.conf to determine the target FQDN.
 #
-# On SSH connection failure (exit 255), optionally retries through a relay
-# host via ProxyCommand (ssh -W). Relay configured via /etc/oknav/relay.conf,
+# When the SSH connection itself fails, optionally retries through a relay
+# host via ProxyCommand (ssh -W). A command that ran and then ended badly is
+# never retried. Relay configured via /etc/oknav/relay.conf,
 # OKNAV_RELAY env, --relay flag, or disabled with --no-relay. See show_help
 # for priority order.
 #
@@ -72,7 +73,8 @@ Options:
   -h, --help                Show this help
 
 Relay Failover:
-  On SSH connection failure (exit 255), retry via ProxyCommand (ssh -W) through a relay.
+  If the SSH connection fails, retry via ProxyCommand (ssh -W) through a relay.
+  A command that ran and then failed (even with exit 255) is never re-run.
   Priority: --relay flag > OKNAV_RELAY env > /etc/oknav/relay.conf
   Set OKNAV_RELAY=none to disable. Use non-WG endpoints for WG outages.
 
@@ -215,12 +217,29 @@ if [[ -z $relay_target ]]; then
   exec /usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD"
 fi
 
-# Relay configured — try direct first, relay on exit 255
-declare -i ssh_exit=0
-/usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD" \
-  || ssh_exit=$?
+# Relay configured — try direct first, and relay only if that connection never
+# came up. ssh exits 255 both when it cannot connect and when an established
+# session ends badly: the remote command killed by a signal, or exiting 255
+# itself (an inner ssh that failed). Relaying then would run the command a
+# second time. ssh runs LocalCommand only once connected and authenticated, so
+# the marker it leaves tells the two apart. A multiplexed client (ControlMaster)
+# never runs LocalCommand, so there a 255 still relays as before.
+declare -- marker_dir=''
+trap '[[ -z $marker_dir ]] || rm -rf -- "$marker_dir"' EXIT
+marker_dir=$(mktemp -d -- "$TEMP_DIR"/"$SCRIPT_NAME".XXXXXX) \
+  || die 1 "Cannot create temp dir in ${TEMP_DIR@Q}"
+declare -- local_cmd
+local_cmd="touch -- $(printf %q "$marker_dir"/connected)"
 
-if ((ssh_exit == 255)); then
+declare -i ssh_exit=0
+/usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" \
+  -o PermitLocalCommand=yes -o LocalCommand="${local_cmd//%/%%}" \
+  $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD" || ssh_exit=$?
+
+if ((ssh_exit == 255)) && [[ -e $marker_dir/connected ]]; then
+  debug 'Exit 255 after the connection was up: not relaying'
+elif ((ssh_exit == 255)); then
+  rm -rf -- "$marker_dir"  # exec never returns, so the EXIT trap would not run
   info "Direct connection failed, relaying via ${relay_target}..."
   exec /usr/bin/ssh \
     -o "ProxyCommand=ssh -o ConnectTimeout=${CONNECT_TIMEOUT} -W %h:%p ${relay_target}" \

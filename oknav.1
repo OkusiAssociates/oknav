@@ -247,7 +247,7 @@ must exist on the remote system.
 .BR \-R ", " \-\-relay " " \fIHOST\fR
 Use
 .I HOST
-as relay on SSH connection failure (exit 255). Overrides
+as relay when the SSH connection fails. Overrides
 .B OKNAV_RELAY
 and
 .IR relay.conf .
@@ -266,10 +266,10 @@ Display version information and exit.
 Display help message and exit.
 .\"
 .SS Relay Failover (ok_master)
-On SSH connection failure (exit code 255), ok_master can automatically
+When the SSH connection fails, ok_master can automatically
 retry through a relay host via
 .B ProxyCommand
-(nc). This is opt-in and machine-specific.
+(ssh \-W). This is opt-in and machine-specific.
 .PP
 Resolution priority (highest first):
 .RS
@@ -295,7 +295,19 @@ When no relay is configured, ok_master uses
 .B exec ssh
 with zero overhead.
 When a relay is configured, it tries a direct connection first and
-only relays on exit code 255. Other exit codes pass through unchanged.
+relays only if that connection never came up. Other exit codes pass
+through unchanged.
+.PP
+ssh exits 255 both when it cannot connect and when an established
+session ends badly (the remote command killed by a signal, or exiting
+255 itself). Relaying the second case would run the command twice, so
+ok_master tells them apart with a marker written by ssh's
+.B LocalCommand
+once connected and authenticated. With connection multiplexing
+.RB ( ControlMaster ),
+ssh never runs
+.BR LocalCommand ,
+so any exit 255 still relays, as in earlier versions.
 .PP
 The relay.conf file format is one relay target per line (first non-blank,
 non-comment line is used). The first word is used as the SSH target
