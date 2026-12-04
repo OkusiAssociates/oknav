@@ -36,7 +36,7 @@ setup_oknav_env() {
   create_hosts_conf "$TEST_TEMP_DIR" "${entries[@]}"
 
   # Copy oknav script
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
 
   # Set up mocks
   create_mock_sudo
@@ -119,7 +119,7 @@ setup_oknav_env() {
     "ok2.test.local ok2"
   create_mock_sudo
   create_mock_timeout
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   run ./oknav -D uptime 2>&1
@@ -144,7 +144,7 @@ setup_oknav_env() {
 @test "oknav with no servers found exits with error" {
   # Create directory with no matching symlinks/hosts.conf
   mkdir -p "${TEST_TEMP_DIR}/empty"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/empty/"
+  copy_script oknav "${TEST_TEMP_DIR}/empty"
   cp "${PROJECT_DIR}/common.inc.sh" "${TEST_TEMP_DIR}/empty/"
   # Create empty hosts.conf - will fail on "no valid entries"
   echo "# empty" > "${TEST_TEMP_DIR}/empty/hosts.conf"
@@ -324,7 +324,7 @@ setup_oknav_env() {
     "ok2.test.local ok2 (oknav)"
   create_mock_sudo
   create_mock_timeout
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   run ./oknav uptime
@@ -340,7 +340,7 @@ setup_oknav_env() {
     "dev.test.local okdev (oknav,local-only:some-other-host)"
   create_mock_sudo
   create_mock_timeout
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   run ./oknav -D uptime 2>&1
@@ -355,7 +355,7 @@ setup_oknav_env() {
     "dev.test.local okdev (oknav,local-only:$(hostname))"
   create_mock_sudo
   create_mock_timeout
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   run ./oknav uptime
@@ -421,6 +421,7 @@ setup_oknav_env() {
   cat > "${MOCK_BIN}/sudo" <<EOF
 #!/bin/bash
 echo "SUDO_CALL: \$*" >> "$MOCK_LOG"
+[[ \${1:-} == -- ]] && shift  # oknav ends sudo's options with --, as real sudo reads it
 case "\$1" in
   ok0) sleep 0.30 ;;
   ok1) sleep 0.15 ;;
@@ -771,7 +772,7 @@ EOF
   # Create environment with hosts.conf containing only ok0
   create_server_symlinks "$TEST_TEMP_DIR" ok0 ok1 adhoc
   create_hosts_conf "$TEST_TEMP_DIR" "ok0.test.local ok0 (oknav)"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   # ok1 and adhoc are symlinks but not in hosts.conf
@@ -797,7 +798,7 @@ EOF
   # Create environment with hosts.conf but no symlinks in target dir
   mkdir -p "$TEST_TEMP_DIR/empty"
   create_hosts_conf "$TEST_TEMP_DIR" "ok0.test.local ok0 (oknav)"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cp "${PROJECT_DIR}/common.inc.sh" "${TEST_TEMP_DIR}/"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -812,7 +813,7 @@ EOF
     "z.test.local zebra" \
     "a.test.local alpha" \
     "m.test.local middle"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   OKNAV_TARGET_DIR="$TEST_TEMP_DIR" run ./oknav list
@@ -873,7 +874,7 @@ EOF
   create_hosts_conf "$TEST_TEMP_DIR" \
     "ok0.test.local ok0 (oknav)" \
     "listserver.local list (oknav)"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
   run ./oknav install -n
@@ -897,7 +898,7 @@ EOF
 @test "typo suggestion for 'instal' typo" {
   # Create environment with no oknav servers
   create_hosts_conf "$TEST_TEMP_DIR" "ok0.test.local ok0"  # No (oknav) option
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cp "${PROJECT_DIR}/common.inc.sh" "${TEST_TEMP_DIR}/"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -908,7 +909,7 @@ EOF
 
 @test "typo suggestion for 'lst' typo" {
   create_hosts_conf "$TEST_TEMP_DIR" "ok0.test.local ok0"
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "${TEST_TEMP_DIR}"
   cp "${PROJECT_DIR}/common.inc.sh" "${TEST_TEMP_DIR}/"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -1146,6 +1147,176 @@ EOF
   run grep -F 'Output file for' "${PROJECT_DIR}/oknav"
   ((status == 0))
   assert_output_contains "not found"
+}
+
+# ==============================================================================
+# Hardening: outside values, alias names, signals, streams, background jobs
+# ==============================================================================
+
+@test "TIMEOUT from the environment must be a whole number (no arithmetic injection)" {
+  setup_oknav_env ok0
+  cd "$TEST_TEMP_DIR" || return 1
+  run env TIMEOUT="PATH[\$(touch ${TEST_TEMP_DIR}/pwned)]" ./oknav -V
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 22))
+  assert_output_contains "TIMEOUT"
+}
+
+@test "OKNAV_CONNECT_TIMEOUT must be a whole number for oknav too" {
+  setup_oknav_env ok0
+  cd "$TEST_TEMP_DIR" || return 1
+  run env OKNAV_CONNECT_TIMEOUT="PATH[\$(touch ${TEST_TEMP_DIR}/pwned)]" ./oknav -V
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 22))
+  assert_output_contains "OKNAV_CONNECT_TIMEOUT"
+}
+
+@test "a leading zero in TIMEOUT or -t means decimal, not octal" {
+  setup_oknav_env ok0
+  create_mock_launcher ok0
+  cd "$TEST_TEMP_DIR" || return 1
+  run env TIMEOUT=010 ./oknav -D uptime
+  ((status == 0))
+  assert_output_contains "TIMEOUT      = 10s"
+  run ./oknav -D -t 08 -c 09 uptime
+  ((status == 0))
+  assert_output_contains "TIMEOUT      = 8s"
+  assert_output_contains "CONN_TIMEOUT = 9s"
+}
+
+@test "oknav PATH is pinned: a realpath planted earlier in PATH is never run" {
+  mkdir -p "${TEST_TEMP_DIR}/trojan"
+  cat > "${TEST_TEMP_DIR}/trojan/realpath" <<EOF
+#!/bin/bash
+touch "${TEST_TEMP_DIR}/pwned"
+exec /usr/bin/realpath "\$@"
+EOF
+  chmod +x "${TEST_TEMP_DIR}/trojan/realpath"
+  # The real script, not a rewritten test copy
+  run env PATH="${TEST_TEMP_DIR}/trojan:${PATH}" "${PROJECT_DIR}/oknav" -V
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 0))
+}
+
+@test "add rejects an alias that is not a bare file name" {
+  setup_oknav_env
+  create_mock_getent "test.example.com"
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav add -n test.example.com ../evil
+  ((status == 22))
+  assert_output_contains "Invalid alias"
+  assert_output_not_contains "create:"
+}
+
+@test "remove skips an alias that is not a bare file name" {
+  setup_oknav_env
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav remove -n ../evil
+  assert_output_contains "Invalid alias"
+}
+
+@test "install ignores a hosts.conf alias that is not a bare file name" {
+  setup_oknav_env ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0 (oknav)" "evil.test.local ../evil"
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav install -n
+  assert_output_contains "Invalid alias"
+  assert_output_not_contains "../evil (was"
+  assert_output_not_contains "create: ../evil"
+}
+
+@test "a cluster run never hands sudo an alias that is not a bare file name" {
+  setup_oknav_env ok0
+  create_mock_launcher ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0 (oknav)" "evil.test.local ./evil (oknav)"
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav uptime
+  assert_output_contains "Invalid alias"
+  run grep -F 'SUDO_CALL: ./evil' "$MOCK_LOG"
+  ((status != 0))
+}
+
+@test "list never hands find a starting point that begins with a dash" {
+  setup_oknav_env ok0
+  mkdir -p "${TEST_TEMP_DIR}/cwd"
+  touch "${TEST_TEMP_DIR}/cwd/sentinel"
+  cd "${TEST_TEMP_DIR}/cwd" || return 1
+  # find reads a dash-leading start as its expression: -delete deletes PWD's files
+  [[ $PWD == "${TEST_TEMP_DIR}/cwd" ]] || return 1
+  run env OKNAV_TARGET_DIR=-delete ../oknav list
+  [[ -e ${TEST_TEMP_DIR}/cwd/sentinel ]]
+}
+
+@test "list -R never hands ssh a launcher name as an option" {
+  setup_oknav_env ok0
+  # An ad-hoc launcher is any symlink to ok_master; its file name is the host
+  mkdir -p "${TEST_TEMP_DIR}/bin"
+  ln -s ok_master "${TEST_TEMP_DIR}/bin/-oProxyCommand=touch pwned"
+  cd "$TEST_TEMP_DIR" || return 1
+  run env OKNAV_TARGET_DIR="${TEST_TEMP_DIR}/bin" timeout 30s ./oknav list -R
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+}
+
+@test "a sequential run stopped by SIGTERM exits 143, not 0" {
+  setup_oknav_env ok0
+  # timeout stand-in that is busy for 2 s and then succeeds
+  cat > "${MOCK_BIN}/timeout" <<'EOF'
+#!/bin/bash
+sleep 2
+exit 0
+EOF
+  chmod +x "${MOCK_BIN}/timeout"
+  cd "$TEST_TEMP_DIR" || return 1
+  ./oknav uptime > /dev/null 2>&1 &
+  local -i pid=$! rc=0
+  sleep 0.5
+  kill -TERM "$pid"
+  wait "$pid" || rc=$?
+  ((rc == 143))
+}
+
+@test "a per-server timeout message goes to stderr, not stdout" {
+  setup_oknav_env ok0
+  create_mock_launcher ok0
+  create_mock_timeout 124
+  cd "$TEST_TEMP_DIR" || return 1
+  run bash -c './oknav uptime 2>/dev/null'
+  assert_output_not_contains "Execution timeout"
+  run bash -c './oknav uptime 2>&1 >/dev/null'
+  assert_output_contains "Execution timeout"
+}
+
+@test "a failing server command still leaves a parallel run exiting 0" {
+  setup_oknav_env ok0 ok1
+  create_mock_launcher ok0 ok1
+  create_mock_timeout 1
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav -p uptime
+  ((status == 0))
+}
+
+@test "a parallel server job that cannot run makes oknav exit 1" {
+  setup_oknav_env ok0 ok1
+  create_mock_launcher ok0 ok1
+  # mktemp stand-in: hand back a run dir where ok1's output file is a directory,
+  # so ok1's background job fails to open it
+  cat > "${MOCK_BIN}/mktemp" <<EOF
+#!/bin/bash
+for a in "\$@"; do
+  if [[ \$a == -d ]]; then
+    mkdir -p "${TEST_TEMP_DIR}/run/ok1"
+    echo "${TEST_TEMP_DIR}/run"
+    exit 0
+  fi
+done
+exec /usr/bin/mktemp "\$@"
+EOF
+  chmod +x "${MOCK_BIN}/mktemp"
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./oknav -p uptime
+  ((status == 1))
+  assert_output_contains "+++ok0:"
+  assert_output_contains "1 server job"
 }
 
 #fin

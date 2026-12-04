@@ -470,4 +470,73 @@ EOF
   [[ "$output" == "myhost" ]]
 }
 
+# ==============================================================================
+# load_hosts_conf: returns instead of exiting, and validates alias names
+# ==============================================================================
+
+@test "load_hosts_conf returns 1 (does not exit) when hosts.conf is missing" {
+  run bash -c '
+    export SCRIPT_NAME=test
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    load_hosts_conf /nonexistent/hosts.conf
+    echo "rc=$?"
+  '
+  assert_output_contains "rc=1"
+  assert_output_contains "hosts.conf not found"
+}
+
+@test "load_hosts_conf returns 1 (does not exit) when hosts.conf has no entries" {
+  printf '# nothing but a comment\n' > "${TEST_TEMP_DIR}/empty.conf"
+  run bash -c '
+    export SCRIPT_NAME=test
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    load_hosts_conf "'"${TEST_TEMP_DIR}"'/empty.conf"
+    echo "rc=$?"
+  '
+  assert_output_contains "rc=1"
+  assert_output_contains "No valid entries"
+}
+
+@test "load_hosts_conf reports a hosts.conf it cannot read" {
+  ((EUID != 0)) || skip "root can read a mode-000 file"
+  printf 'server0.test.local ok0\n' > "${TEST_TEMP_DIR}/locked.conf"
+  chmod 000 "${TEST_TEMP_DIR}/locked.conf"
+  run bash -c '
+    export SCRIPT_NAME=test
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    load_hosts_conf "'"${TEST_TEMP_DIR}"'/locked.conf"
+    echo "rc=$?"
+  '
+  chmod 600 "${TEST_TEMP_DIR}/locked.conf"
+  assert_output_contains "rc=1"
+  assert_output_contains "Cannot read"
+}
+
+@test "load_hosts_conf ignores an alias that is not a bare file name, keeps the rest" {
+  printf 'srv.test.local good ../bad (oknav)\n' > "${TEST_TEMP_DIR}/mixed.conf"
+  run bash -c '
+    export SCRIPT_NAME=test
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    load_hosts_conf "'"${TEST_TEMP_DIR}"'/mixed.conf"
+    echo "aliases=${ALIAS_LIST[*]}"
+  '
+  assert_output_contains "aliases=good"
+  assert_output_contains "Invalid alias '../bad'"
+}
+
+@test "an alias with glob characters is taken literally, never expanded" {
+  mkdir -p "${TEST_TEMP_DIR}/g"
+  touch "${TEST_TEMP_DIR}/g/okA" "${TEST_TEMP_DIR}/g/okB"
+  printf 'glob.test.local ok* (oknav)\n' > "${TEST_TEMP_DIR}/g/hosts.conf"
+  run bash -c '
+    cd "'"${TEST_TEMP_DIR}"'/g" || exit 9
+    export SCRIPT_NAME=test
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    load_hosts_conf hosts.conf
+    echo "aliases=${ALIAS_LIST[*]}"
+  '
+  assert_output_not_contains "okA"
+  assert_output_contains "Invalid alias 'ok*'"
+}
+
 #fin

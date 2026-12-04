@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-#shellcheck disable=SC2015
+#shellcheck disable=SC2015  # BCS idiom: cond && action ||: (the ||: keeps errexit quiet)
+#shellcheck disable=SC2034  # VERSION, TEMP_DIR and the colours are read by the scripts that source this file
 # ==============================================================================
 # OKnav System - Common Include File
 # ==============================================================================
@@ -14,8 +15,10 @@
 #   VERBOSE              - Verbose output flag (default: 1)
 #   DEBUG                - Debug mode flag (default: 0)
 #
-# Globals (set, not exported):
-#   HOSTNAME             - Current machine hostname
+# Globals read (the caller's to set):
+#   HOSTNAME             - This machine's name, compared with (local-only:HOST).
+#                          Bash sets it at startup; oknav and ok_master capture
+#                          it with hostname(1) before resolving aliases.
 #
 # Arrays (populated by load_hosts_conf):
 #   ALIAS_TO_FQDN        - Associative: alias → FQDN
@@ -28,18 +31,18 @@
 #   debug()              - Output if DEBUG=1
 #   die()                - Print error and exit
 #   remblanks()          - Strip comments and blank lines
+#   valid_alias()        - Check an alias is a bare file name
 #   find_hosts_conf()    - Locate hosts.conf file
-#   load_hosts_conf()    - Parse hosts.conf into arrays
+#   load_hosts_conf()    - Parse hosts.conf into arrays (returns 1 on failure)
 #   resolve_alias()      - Resolve alias to FQDN (checks constraints)
 #   is_excluded()        - Check for (exclude) option
 #   is_oknav()           - Check for (oknav) option (primary alias only)
 #   get_local_only_host() - Extract hostname from (local-only:HOST)
 #
-# Requires: SCRIPT_NAME must be set before sourcing
+# Requires: the caller sets strict mode (set -euo pipefail; shopt -s
+# inherit_errexit) and SCRIPT_NAME before sourcing. Sourcing defines and
+# declares only: it changes no shell option and runs no external command.
 # ==============================================================================
-#shellcheck disable=SC2155,SC2034
-set -euo pipefail
-shopt -s inherit_errexit
 
 # Library guard: must be sourced, not executed
 [[ ${BASH_SOURCE[0]} != "$0" ]] || {
@@ -53,7 +56,7 @@ readonly _OKNAV_COMMON_LOADED=1
 
 # Global configuration
 ### VERSION managed by version
-declare -r VERSION=2.3.13
+declare -r VERSION=2.3.14
 ###
 
 # Set up runtime directory for temporary files
@@ -129,9 +132,6 @@ remblanks() {
   fi
 }
 
-# Capture hostname for local-only constraint checking
-HOSTNAME=$(hostname) || die 1 'Cannot determine hostname'
-
 # ==============================================================================
 # hosts.conf Parsing
 # ==============================================================================
@@ -155,6 +155,15 @@ declare -ga ALIAS_LIST=()         # Ordered list of all aliases
 declare -gA FQDN_PRIMARY_ALIAS=() # FQDN → primary (first) alias
 
 # ------------------------------------------------------------------------------
+# valid_alias() - Is this a usable launcher name?
+# Args: name
+# Returns: 0 for a bare file name (letters, digits, . _ -, not starting with
+#   . or -), 1 otherwise. An alias becomes a /usr/local/bin symlink and a sudo
+#   command, so a slash, '..' or a leading dash must never get through.
+# ------------------------------------------------------------------------------
+valid_alias() { [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
+
+# ------------------------------------------------------------------------------
 # find_hosts_conf() - Locate hosts.conf
 # Search order: $OKNAV_HOSTS_CONF → /etc/oknav/ → $SCRIPT_DIR
 # Returns: 0 found (path on stdout), 1 not found
@@ -166,7 +175,7 @@ find_hosts_conf() {
     return 0
   fi
   local -- config
-  for config in /etc/oknav/hosts.conf "${SCRIPT_DIR:-$(dirname "$0")}/hosts.conf"; do
+  for config in /etc/oknav/hosts.conf "${SCRIPT_DIR:-$(dirname -- "$0")}/hosts.conf"; do
     [[ -f $config ]] && { echo "$config"; return 0; } ||:
   done
   return 1
@@ -176,16 +185,23 @@ find_hosts_conf() {
 # load_hosts_conf() - Parse hosts.conf into global arrays
 # Args: [path] (default: auto-detect)
 # Populates: ALIAS_TO_FQDN, ALIAS_OPTIONS, ALIAS_LIST, FQDN_PRIMARY_ALIAS
-# Dies on: missing file, no valid entries
+# Returns: 0 loaded; 1 (message printed) when hosts.conf is missing or
+#   unreadable, or holds no valid entry. The caller decides whether to exit.
+# Callers run it as `load_hosts_conf || die 1`, which suspends errexit inside
+# it, so each step that can fail checks for itself.
 # ------------------------------------------------------------------------------
 load_hosts_conf() {
   local -- hosts_file=${1:-}
-  local -- line fqdn aliases options alias
-  local -- options_re='[(]([^)]+)[)][[:space:]]*$'
+  local -- line fqdn options alias first_alias
+  local -a fields=()
+  local -- options_re='[(]([^)]*)[)][[:space:]]*$'  # empty () = no options
 
   # Auto-detect hosts.conf if not provided
   if [[ -z $hosts_file ]]; then
-    hosts_file=$(find_hosts_conf) || die 1 'hosts.conf not found in /etc/oknav/ or script directory'
+    hosts_file=$(find_hosts_conf) || {
+      error 'hosts.conf not found in /etc/oknav/ or script directory'
+      return 1
+    }
   fi
 
   # Clear previous data
@@ -194,7 +210,8 @@ load_hosts_conf() {
   ALIAS_LIST=()
   FQDN_PRIMARY_ALIAS=()
 
-  [[ -f $hosts_file ]] || die 1 "hosts.conf not found ${hosts_file@Q}"
+  [[ -f $hosts_file ]] || { error "hosts.conf not found ${hosts_file@Q}"; return 1; }
+  [[ -r $hosts_file ]] || { error "Cannot read ${hosts_file@Q}"; return 1; }
 
   while IFS= read -r line || [[ -n "$line" ]]; do
     # Skip empty lines and comments
@@ -207,16 +224,18 @@ load_hosts_conf() {
       line=${line%\(*}  # Remove options from line
     fi
 
-    # Trim trailing whitespace
-    line=${line%"${line##*[![:space:]]}"}
-
-    # Split: first field is FQDN, rest are aliases
-    read -r fqdn aliases <<< "$line"
-    [[ -n $fqdn ]] || continue
+    # Split into words without glob expansion: the FQDN, then its aliases
+    read -ra fields <<< "$line"
+    ((${#fields[@]})) || continue
+    fqdn=${fields[0]}
 
     # Register each alias (first alias becomes primary)
-    local -- first_alias=''
-    for alias in $aliases; do
+    first_alias=''
+    for alias in "${fields[@]:1}"; do
+      if ! valid_alias "$alias"; then
+        warn "Invalid alias ${alias@Q} for ${fqdn@Q}: not a bare file name, ignored"
+        continue
+      fi
       # First-wins on duplicate alias: warn and skip to avoid double execution
       if [[ -n ${ALIAS_TO_FQDN[$alias]:-} ]]; then
         warn "duplicate alias ${alias@Q}: keeping ${ALIAS_TO_FQDN[$alias]@Q}, ignoring ${fqdn@Q}"
@@ -231,7 +250,7 @@ load_hosts_conf() {
     [[ -z $first_alias ]] || FQDN_PRIMARY_ALIAS["$fqdn"]=$first_alias
   done < "$hosts_file"
 
-  ((${#ALIAS_TO_FQDN[@]})) || die 1 'No valid entries in hosts.conf'
+  ((${#ALIAS_TO_FQDN[@]})) || { error 'No valid entries in hosts.conf'; return 1; }
   debug "Loaded ${#ALIAS_TO_FQDN[@]} aliases from ${hosts_file@Q}"
 }
 

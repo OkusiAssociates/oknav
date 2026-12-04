@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#shellcheck disable=SC2015
+#shellcheck disable=SC2015  # BCS idiom: cond && action ||: (the ||: keeps errexit quiet)
 # ==============================================================================
 # OKnav - Multi-Server SSH Command Orchestrator
 # ==============================================================================
@@ -20,8 +20,11 @@
 #
 # Exit codes:
 #   0    Success (per-server failures are absorbed, not propagated)
-#   1    General error (no servers found, missing config)
-#   22   Invalid option (EINVAL)
+#   1    General error (no servers found, missing config, a parallel server
+#        job that could not run at all, a list -R probe that left no result)
+#   22   Invalid option or value (EINVAL): unknown option, a non-numeric -t/-c,
+#        TIMEOUT or OKNAV_CONNECT_TIMEOUT, an add alias that is not a bare
+#        file name
 #
 # Per-server status codes (from timeout(1), shown as output messages):
 #   124  Execution timeout
@@ -37,21 +40,32 @@
 # ==============================================================================
 set -euo pipefail
 shopt -s inherit_errexit shift_verbose extglob nullglob
+# Fixed before the first external command (realpath, below), so an inherited
+# PATH cannot choose which sudo, timeout, ln or rm runs. System directories
+# only: this script creates symlinks and runs launchers through sudo.
+declare -rx PATH=/usr/local/bin:/usr/bin:/bin
 
-#shellcheck disable=SC2155
+#shellcheck disable=SC2155  # accepted: declare masks realpath's exit status (BCS0103)
 declare -r SCRIPT_PATH=$(realpath -e -- "$0")
 declare -r SCRIPT_DIR=${SCRIPT_PATH%/*}
 declare -r SCRIPT_NAME=${SCRIPT_PATH##*/}
 
 #shellcheck source=common.inc.sh
-source "$SCRIPT_DIR"/common.inc.sh || exit 1
+source -- "$SCRIPT_DIR"/common.inc.sh || exit 1
 
 # ------------------------------------------------------------------------------
 # Runtime Configuration
 # ------------------------------------------------------------------------------
+# TIMEOUT and OKNAV_CONNECT_TIMEOUT come from the environment: an integer
+# declaration would evaluate them as arithmetic, and a subscript in either runs
+# a command. Whole seconds only, checked before they get there.
+[[ ${TIMEOUT:-180} =~ ^[0-9]+$ ]] || die 22 "Invalid TIMEOUT ${TIMEOUT@Q} (whole seconds)"
+[[ ${OKNAV_CONNECT_TIMEOUT:-10} =~ ^[0-9]+$ ]] \
+  || die 22 "Invalid OKNAV_CONNECT_TIMEOUT ${OKNAV_CONNECT_TIMEOUT@Q} (whole seconds)"
 declare -i PARALLEL=0              # Execution mode: 0=sequential, 1=parallel
-declare -i TIMEOUT=${TIMEOUT:-180} # Per-server execution timeout in seconds
-declare -i CONNECT_TIMEOUT=${OKNAV_CONNECT_TIMEOUT:-10}  # SSH handshake timeout
+# 10#: read as decimal; a leading zero would mean octal (010 = 8, 08 = error)
+declare -i TIMEOUT=$((10#${TIMEOUT:-180}))  # Per-server execution timeout in seconds
+declare -i CONNECT_TIMEOUT=$((10#${OKNAV_CONNECT_TIMEOUT:-10}))  # SSH handshake timeout
 declare -i FORCE_EXEC=0            # Force multi-execute mode (bypass subcommands)
 declare -a ok_server_excludes=()   # Servers excluded via -x option
 declare -i PRESERVE_DIR=0          # Pass -d to server commands
@@ -65,17 +79,22 @@ declare -- out                     # Path to a server's captured output (paralle
 # ------------------------------------------------------------------------------
 # cleanup() - Remove temporary files and exit
 # Args: [exit_code] - Exit code to preserve (passed via trap as $?)
-# Called by: trap on SIGINT, SIGTERM, EXIT
+# Called by: the EXIT trap; INT and TERM reach it through their exit 130/143
 # ------------------------------------------------------------------------------
 cleanup() {
   local -i exitcode=${1:-0}
-  trap - SIGINT SIGTERM EXIT  # Prevent recursion
+  trap - EXIT  # Prevent recursion
   # Remove the per-invocation temp dir and everything under it (parallel modes).
   # All parallel temp files live inside RUN_DIR, so one rm -rf is sufficient.
-  [[ -z ${RUN_DIR:-} || ! -d $RUN_DIR ]] || rm -rf "${RUN_DIR:?}"
+  [[ -z ${RUN_DIR:-} || ! -d $RUN_DIR ]] || rm -rf -- "$RUN_DIR" ||:
   exit "$exitcode"
 }
-trap 'cleanup $?' SIGINT SIGTERM EXIT
+# Cleanup runs from EXIT alone. Routing INT or TERM straight into cleanup would
+# exit with whatever $? held when the signal landed, often 0: an interrupted run
+# would report success. They set the conventional status and EXIT cleans up.
+trap 'cleanup $?' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # ------------------------------------------------------------------------------
 # ensure_run_dir() - Create the per-invocation temp dir on first use
@@ -84,28 +103,16 @@ trap 'cleanup $?' SIGINT SIGTERM EXIT
 # ------------------------------------------------------------------------------
 ensure_run_dir() {
   [[ -z $RUN_DIR ]] || return 0
-  RUN_DIR=$(mktemp -d "$TEMP_DIR"/"$SCRIPT_NAME".XXXXXX) \
+  RUN_DIR=$(mktemp -d -- "$TEMP_DIR"/"$SCRIPT_NAME".XXXXXX) \
     || die 1 'Cannot create temporary run directory'
 }
 
 # ------------------------------------------------------------------------------
-# preserve_dir() - Output -d flag if directory preservation enabled
-# Used in command substitution to conditionally add -d to server commands.
-# Returns: 0 always (safe for set -e)
-# ------------------------------------------------------------------------------
-preserve_dir() { ((!PRESERVE_DIR)) || echo '-d'; }
-
-# ------------------------------------------------------------------------------
-# connect_timeout_opt() - Output -c N for connect timeout
-# Used in command substitution to pass connect-timeout to ok_master.
-# Returns: 0 always (safe for set -e)
-# ------------------------------------------------------------------------------
-connect_timeout_opt() { echo "-c $CONNECT_TIMEOUT"; }
-
-# ------------------------------------------------------------------------------
 # report_timeout_error() - Emit human-readable message for timeout/exec codes
 # Args: server_alias exit_code
-# Outputs: descriptive message for codes 124/125/126/127 (nothing for others)
+# Outputs: descriptive message on stderr for codes 124/125/126/127 (nothing for
+#   others). In parallel mode stderr is captured with the server's output and
+#   printed with it, as every other message from that server is.
 # Called from both sequential and parallel execution paths
 # Returns: 0 always (safe for set -e callers via `|| ... ||:`)
 # ------------------------------------------------------------------------------
@@ -113,10 +120,10 @@ report_timeout_error() {
   local -- srv=$1
   local -i rc=$2
   case $rc in
-    124) echo "Execution timeout after $TIMEOUT seconds" ;;
-    125) echo 'Timeout command error' ;;
-    126) echo "Command found but not executable ${srv@Q}" ;;
-    127) echo "Command not found ${srv@Q}" ;;
+    124) >&2 echo "Execution timeout after $TIMEOUT seconds" ;;
+    125) >&2 echo 'Timeout command error' ;;
+    126) >&2 echo "Command found but not executable ${srv@Q}" ;;
+    127) >&2 echo "Command not found ${srv@Q}" ;;
   esac
 }
 
@@ -129,7 +136,9 @@ report_timeout_error() {
 # ------------------------------------------------------------------------------
 ssh_reachable() {
   local -- fqdn=$1
-  timeout 10 ssh -o ConnectTimeout=3 -o BatchMode=yes "$fqdn" hostname &>/dev/null
+  # -- ends ssh's options: an ad-hoc host is a launcher's file name, so one
+  # named '-oProxyCommand=...' would otherwise run that command here
+  timeout 10 ssh -o ConnectTimeout=3 -o BatchMode=yes -- "$fqdn" hostname &>/dev/null
 }
 
 # ------------------------------------------------------------------------------
@@ -240,9 +249,10 @@ HELP
     shift
   done
 
-  # Load hosts.conf (auto-detects /etc/oknav/ or script directory)
-  #shellcheck disable=SC2119
-  load_hosts_conf
+  # Load hosts.conf (auto-detects /etc/oknav/ or script directory); it drops
+  # any alias that is not a bare file name, so each one below is a safe path
+  #shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
+  load_hosts_conf || return 1  # load_hosts_conf has printed the reason
 
   # Check for aliases that conflict with subcommand names
   local -a reserved_names=(install add remove list help)
@@ -269,18 +279,20 @@ HELP
   for alias in "${ALIAS_LIST[@]}"; do
     target="$target_dir"/"$alias"
     if [[ -L $target ]]; then
-      if [[ $(readlink "$target") == "$ok_master" ]]; then
+      if [[ $(readlink -- "$target") == "$ok_master" ]]; then
         skipped+=1
       else
-        info "  update: $alias (was → $(readlink "$target"))"
-        ((dry_run)) || sudo ln -sf "$ok_master" "$target"
+        info "  update: $alias (was → $(readlink -- "$target"))"
+        ((dry_run)) || sudo ln -sf -- "$ok_master" "$target" \
+          || die 1 "Cannot update symlink ${target@Q}"
         updated+=1
       fi
     elif [[ -e $target ]]; then
       warn "  $alias: file exists (not a symlink) - skipping"
     else
       info "  create: $alias"
-      ((dry_run)) || sudo ln -sf "$ok_master" "$target"
+      ((dry_run)) || sudo ln -sf -- "$ok_master" "$target" \
+        || die 1 "Cannot create symlink ${target@Q}"
       created+=1
     fi
   done
@@ -290,11 +302,11 @@ HELP
     local -- link name
     for link in "$target_dir"/ok*; do
       [[ -L $link ]] || continue
-      [[ $(readlink "$link") == "$ok_master" ]] || continue
+      [[ $(readlink -- "$link") == "$ok_master" ]] || continue
       name=${link##*/}
       [[ -z ${ALIAS_TO_FQDN[$name]:-} ]] || continue
       info "  remove: $name (stale)"
-      ((dry_run)) || sudo rm -f "$link"
+      ((dry_run)) || sudo rm -f -- "$link" || die 1 "Cannot remove symlink ${link@Q}"
       removed+=1
     done
   fi
@@ -306,12 +318,12 @@ HELP
       [[ -L $link ]] || continue
       name=${link##*/}
       info "  remove: $name (local)"
-      ((dry_run)) || rm -f "$link"
+      ((dry_run)) || rm -f -- "$link" || die 1 "Cannot remove symlink ${link@Q}"
       removed+=1
     done
   fi
 
-  echo
+  >&2 echo
   success "Done: $created created, $updated updated, $skipped unchanged, $removed removed"
   return 0
 }
@@ -321,7 +333,8 @@ HELP
 # Creates symlinks in /usr/local/bin → ok_master for quick SSH access.
 # Hostname must be resolvable via DNS/hosts. Requires sudo.
 # Args: [-n] <hostname> [alias...]
-# Returns: 0 success, 1 error (unresolvable host), 22 invalid option
+# Returns: 0 success, 1 error (unresolvable host), 22 invalid option or an
+#   alias that is not a bare file name; dies 1 if sudo ln fails
 # ------------------------------------------------------------------------------
 add_host() {
   local -i dry_run=0
@@ -380,31 +393,39 @@ HELP
 
   # Use hostname as alias if none provided
   local -a aliases=("${@:-$hostname}")
+  local -- alias target reply
+
+  # Each alias becomes a sudo-created /usr/local/bin path: bare file names
+  # only, all checked before anything changes
+  for alias in "${aliases[@]}"; do
+    valid_alias "$alias" || { error "Invalid alias ${alias@Q}: not a bare file name"; return 22; }
+  done
 
   ((dry_run)) && info '[dry-run] No changes will be made' ||:
 
   # Create symlinks (requires sudo for /usr/local/bin)
-  local -- alias target reply
   for alias in "${aliases[@]}"; do
     target="$target_dir"/"$alias"
     if [[ -L $target ]]; then
-      if [[ $(readlink "$target") == "$ok_master" ]]; then
+      if [[ $(readlink -- "$target") == "$ok_master" ]]; then
         info "  skip: $alias (already exists)"
       else
         # Symlink exists but points elsewhere
         if [[ -t 0 && -t 1 ]]; then
           # Interactive: prompt user
-          read -rp "oknav: $alias exists (→ $(readlink "$target")). Overwrite? [y/N] " reply
+          read -rp "oknav: $alias exists (→ $(readlink -- "$target")). Overwrite? [y/N] " reply
           [[ $reply =~ ^[Yy] ]] || { info "  skip: $alias"; continue; }
         fi
-        info "  update: $alias (was: $(readlink "$target"))"
-        ((dry_run)) || sudo ln -sf "$ok_master" "$target"
+        info "  update: $alias (was: $(readlink -- "$target"))"
+        ((dry_run)) || sudo ln -sf -- "$ok_master" "$target" \
+          || die 1 "Cannot update symlink ${target@Q}"
       fi
     elif [[ -e $target ]]; then
       warn "  $alias: file exists (not a symlink) - skipping"
     else
       info "  create: $alias → $hostname"
-      ((dry_run)) || sudo ln -sf "$ok_master" "$target"
+      ((dry_run)) || sudo ln -sf -- "$ok_master" "$target" \
+        || die 1 "Cannot create symlink ${target@Q}"
     fi
   done
 }
@@ -414,7 +435,8 @@ HELP
 # Removes symlinks from /usr/local/bin that point to ok_master. Requires sudo.
 # Only removes symlinks pointing to ok_master; ignores other files.
 # Args: [-n] <alias>...
-# Returns: 0 always (warnings for non-existent/non-symlink files)
+# Returns: 0 (warnings for invalid, non-existent and non-symlink names); dies 1
+#   if sudo rm fails
 # ------------------------------------------------------------------------------
 remove_host() {
   local -i dry_run=0
@@ -463,11 +485,16 @@ HELP
   # Remove symlinks (requires sudo for /usr/local/bin)
   local -- alias target
   for alias in "$@"; do
+    # The alias becomes a path handed to sudo rm: bare file names only
+    if ! valid_alias "$alias"; then
+      warn "  Invalid alias ${alias@Q}: not a bare file name - skipping"
+      continue
+    fi
     target="$target_dir"/"$alias"
     if [[ -L $target ]]; then
-      if [[ $(readlink "$target") == "$ok_master" ]]; then
+      if [[ $(readlink -- "$target") == "$ok_master" ]]; then
         info "  remove: $alias"
-        ((dry_run)) || sudo rm -f "$target"
+        ((dry_run)) || sudo rm -f -- "$target" || die 1 "Cannot remove symlink ${target@Q}"
       else
         warn "  $alias: symlink points elsewhere - skipping"
       fi
@@ -483,12 +510,19 @@ HELP
 # list_hosts() - List all host symlinks pointing to ok_master
 # Shows which hosts are defined in hosts.conf vs ad-hoc additions.
 # Args: [-R|--reachable] [-p|--parallel] [-h|--help]
-# Returns: 0 on success, 22 on invalid option
+# Returns: 0 on success, 22 on invalid option, 1 if a parallel probe left no
+#   result (that host shows ✗)
 # ------------------------------------------------------------------------------
 list_hosts() {
   local -- target_dir=${OKNAV_TARGET_DIR:-/usr/local/bin}
   local -i reachable_check=0
   local -i parallel_mode=0
+  local -i probe_errors=0
+  local -- pid
+
+  # find reads a starting point that begins with - as part of its expression
+  # and takes no --, so a relative OKNAV_TARGET_DIR gets ./ in front
+  [[ $target_dir == /* ]] || target_dir=./$target_dir
 
   # Parse options
   while (($#)); do
@@ -532,8 +566,8 @@ HELP
   done
 
   # Load hosts.conf for status checking
-  #shellcheck disable=SC2119
-  load_hosts_conf
+  #shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
+  load_hosts_conf || return 1  # load_hosts_conf has printed the reason
 
   # Find symlinks pointing to ok_master (match by target basename)
   local -a aliases=()
@@ -541,7 +575,7 @@ HELP
 
   while IFS= read -r link; do
     [[ -L $link ]] || continue
-    target=$(readlink "$link")
+    target=$(readlink -- "$link") || continue  # the link vanished since find saw it
     # Check if symlink target ends with ok_master
     [[ ${target##*/} == ok_master ]] || continue
     name=${link##*/}
@@ -578,7 +612,7 @@ HELP
       pids+=($!)
     done
     for pid in "${pids[@]}"; do
-      wait "$pid" 2>/dev/null || true
+      wait "$pid" || probe_errors+=1
     done
   fi
 
@@ -608,6 +642,12 @@ HELP
       print_host_row "$name" "$source"
     fi
   done
+
+  # A failed probe job wrote no result, so its host shows ✗ above: say why
+  ((probe_errors == 0)) || {
+    error "$probe_errors reachability probe(s) could not record a result"
+    return 1
+  }
 }
 
 # Parse command line arguments
@@ -621,11 +661,11 @@ while (($#)); do
     -c|--connect-timeout)
       noarg "$@"; shift
       [[ $1 =~ ^[0-9]+$ ]] || die 22 "Invalid connect-timeout value ${1@Q}"
-      CONNECT_TIMEOUT=$1 ;;
+      CONNECT_TIMEOUT=$((10#$1)) ;;
     -t|--timeout)
       noarg "$@"; shift
       [[ $1 =~ ^[0-9]+$ ]] || die 22 "Invalid timeout value ${1@Q}"
-      TIMEOUT=$1 ;;
+      TIMEOUT=$((10#$1)) ;;
     -d|--dir)
       # Verify PWD exists (handles edge case of deleted directory)
       [[ -d $PWD ]] || die 1 "Current directory does not exist: ${PWD@Q}"
@@ -678,9 +718,13 @@ fi
 # If no command provided, show usage
 (($#)) || { >&2 usage; exit 1; }
 
-# Load hosts.conf configuration (auto-detects /etc/oknav/ or script directory)
-#shellcheck disable=SC2119
-load_hosts_conf
+# Load hosts.conf configuration (auto-detects /etc/oknav/ or script directory);
+# it drops any alias that is not a bare file name, so sudo only ever gets one
+#shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
+load_hosts_conf || die 1  # load_hosts_conf has printed the reason
+
+# (local-only:HOST) entries are compared with this machine's name
+HOSTNAME=$(hostname) || die 1 'Cannot determine hostname'
 
 # Discover servers from hosts.conf with (oknav) option
 # Apply exclusions from:
@@ -699,7 +743,8 @@ for alias in "${ALIAS_LIST[@]}"; do
   is_excluded "$alias" && continue ||:
 
   # Check for (local-only) constraint violation
-  required_host=$(get_local_only_host "$alias")
+  required_host=$(get_local_only_host "$alias") \
+    || die 1 "Cannot read the local-only constraint for ${alias@Q}"
   if [[ -n $required_host && $HOSTNAME != "$required_host" ]]; then
     continue
   fi
@@ -760,6 +805,12 @@ $SCRIPT_NAME: DEBUG: Cluster execution:
 DEBUG
 fi
 
+# Options for every server launcher (ok_master): -d if asked, then the connect
+# timeout. An array keeps each a single word, with no word splitting.
+declare -a SERVER_OPTS=()
+((PRESERVE_DIR)) && SERVER_OPTS+=(-d) ||:
+SERVER_OPTS+=(-c "$CONNECT_TIMEOUT")
+
 # ------------------------------------------------------------------------------
 # run_command() - Execute command on single server (parallel mode helper)
 # Captures output to "$RUN_DIR/$server" for ordered display after all complete.
@@ -777,8 +828,7 @@ run_command() {
   # deterministic name lets the parent collect output without a reference
   # marker; RUN_DIR is per-invocation so concurrent oknav runs never clash.
   { echo "+++$server:"
-    #shellcheck disable=SC2046  # preserve_dir/connect_timeout_opt output flags (no spaces to worry about)
-    timeout "$TIMEOUT" sudo "$server" $(preserve_dir) $(connect_timeout_opt) "$@" \
+    timeout "$TIMEOUT" sudo -- "$server" "${SERVER_OPTS[@]}" "$@" \
       || report_timeout_error "$server" "$?" ||:
     echo
   } &> "$out"
@@ -801,9 +851,11 @@ if (( PARALLEL )); then
     pids+=($!)
   done
 
-  # Wait for all background processes
+  # Wait for all background processes. run_command absorbs a server's own
+  # failure, so a job that fails here could not even capture its output.
+  declare -i failed_jobs=0
   for pid in "${pids[@]}"; do
-    wait "$pid" ||:
+    wait "$pid" || failed_jobs+=1
   done
 
   # Display outputs in server order (not completion order)
@@ -811,11 +863,12 @@ if (( PARALLEL )); then
     out="$RUN_DIR/$server"
     if [[ -f $out ]]; then
       ((first)) && printf '\n' || first=1
-      cat -s "$out"
+      cat -s -- "$out"
     else
       warn "Output file for ${server@Q} not found"
     fi
   done
+  ((failed_jobs == 0)) || die 1 "$failed_jobs server job(s) failed to run"
 else
   # --------------------------------------------------------------------------
   # SEQUENTIAL MODE: Execute on each server in order, display immediately
@@ -823,8 +876,7 @@ else
   for server in "${SERVERS[@]}"; do
     ((first)) && printf '\n' || first=1
     echo "+++$server:"
-    #shellcheck disable=SC2046  # preserve_dir/connect_timeout_opt output flags (no spaces to worry about)
-    timeout "$TIMEOUT" sudo "$server" $(preserve_dir) $(connect_timeout_opt) "$@" \
+    timeout "$TIMEOUT" sudo -- "$server" "${SERVER_OPTS[@]}" "$@" \
       || report_timeout_error "$server" $? ||:
     echo
   done

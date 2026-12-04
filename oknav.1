@@ -234,6 +234,10 @@ Connect as root user. Shortcut for
 Connect as
 .IR USER .
 Default is the current user.
+.I USER
+must be a plain login name (letters, digits, '.', '_' and '\-', not
+starting with '.' or '\-'); anything else exits 22, so it can never reach
+ssh as an option.
 .TP
 .BR \-c ", " \-\-connect\-timeout " " \fISECS\fR
 Set SSH connection (handshake) timeout in seconds. Default is 10.
@@ -343,7 +347,13 @@ The first alias is the canonical name used for cluster operations.
 Additional aliases for the same server.
 .TP
 .I options
-Comma-separated options in parentheses.
+Comma-separated options in parentheses. Empty parentheses mean no options.
+.PP
+Aliases must be bare file names: letters, digits, '.', '_' and '\-', not
+starting with '.' or '\-'. Each alias becomes a symlink in
+.I /usr/local/bin
+and a command run through sudo, so any other alias is ignored with a
+warning.
 .\"
 .SS hosts.conf Options
 .TP
@@ -388,18 +398,34 @@ adhoc.example.com     adhoc
 Success.
 .TP
 .B 1
-General error, including unknown alias or hosts.conf issues.
+General error, including unknown alias or hosts.conf issues. For
+.BR oknav ,
+also a parallel server job that could not run at all, or an
+.B "oknav list \-R"
+probe that left no result.
 .TP
 .B 2
 Local-only constraint violated (ok_master only). The server is
 restricted to a specific host and the current hostname does not match.
 .TP
 .B 22
-Invalid command-line option (EINVAL).
+Invalid option or value (EINVAL): an unknown option; a non-numeric
+.BR \-c ,
+.BR \-t ,
+.B TIMEOUT
+or
+.BR OKNAV_CONNECT_TIMEOUT ;
+a user that is not a plain login name; an
+.B "oknav add"
+alias that is not a bare file name; a malformed relay host.
 .TP
 .B 21
 Direct ok_master execution. The ok_master script must be invoked
 via a symlink (e.g., srv1), not directly as ok_master.
+.TP
+.BR 130 ", " 143
+.B oknav
+was interrupted by SIGINT or SIGTERM. Temporary files are removed first.
 .PP
 The following are per-server status codes from
 .BR timeout (1),
@@ -424,7 +450,8 @@ Command not found.
 .SH ENVIRONMENT
 .TP
 .B OKNAV_CONNECT_TIMEOUT
-Override default SSH connect timeout (in seconds). Default is 10.
+Override default SSH connect timeout, in whole seconds. Default is 10.
+Any other value exits 22.
 .TP
 .B OKNAV_HOSTS_CONF
 Override path to hosts.conf. Primarily used for testing.
@@ -446,6 +473,23 @@ Defaults to
 .IR /usr/local/bin .
 Primarily used for testing.
 .TP
+.B TIMEOUT
+Default per-server execution timeout for
+.BR oknav ,
+in whole seconds. Default is 180;
+.B \-t
+overrides it. Any other value exits 22.
+.TP
+.B PATH
+Not inherited.
+.B oknav
+and
+.B ok_master
+set it to
+.I /usr/local/bin:/usr/bin:/bin
+before running anything, so ssh and any command ssh starts itself
+(a ProxyCommand or LocalCommand from ssh_config) see only that PATH.
+.TP
 .B XDG_RUNTIME_DIR
 Used for temporary files (parallel mode, relay failover). Falls back to
 .I /tmp
@@ -454,12 +498,15 @@ when unset, missing or not writable; under sudo or cron it is unset, so
 is used.
 .TP
 .B USER
-Default SSH user for ok_master connections.
+Default SSH user for ok_master connections. Must be a plain login name
+(see
+.BR \-u ).
 .TP
 .B HOSTNAME
-Current machine hostname, used for
+Not read from the environment: the machine's name for
 .B local-only
-constraint checking.
+constraint checking comes from
+.BR hostname (1).
 .\"
 .SH FILES
 .TP

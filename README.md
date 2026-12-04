@@ -92,7 +92,8 @@ adhoc.example.com     adhoc
 ### Key Concepts
 
 - **Primary alias**: First alias listed is used for cluster operations
-- **Combined options**: Separate with commas: `(oknav,local-only:myhost)`
+- **Alias names**: Bare file names only: letters, digits, `.`, `_` and `-`, not starting with `.` or `-`. Each alias becomes a symlink in `/usr/local/bin` and a command run through sudo, so any other alias is ignored with a warning.
+- **Combined options**: Separate with commas: `(oknav,local-only:myhost)`; empty `()` means no options
 - **Ad-hoc entries**: Servers without `(oknav)` are accessible but not in cluster
 - **Config priority**: `$OKNAV_HOSTS_CONF` > `/etc/oknav/hosts.conf` > `$SCRIPT_DIR/hosts.conf`
 
@@ -109,7 +110,7 @@ srv1 [OPTIONS] [command]
 | Option | Description |
 |--------|-------------|
 | `-r, --root` | Connect as root |
-| `-u, --user USER` | Connect as specified user |
+| `-u, --user USER` | Connect as specified user (a plain login name; anything else exits 22) |
 | `-c, --connect-timeout SECS` | SSH connect timeout (default: 10) |
 | `-d, --dir` | Preserve current working directory |
 | `-R, --relay HOST` | Override relay host for this invocation |
@@ -246,6 +247,7 @@ sudo oknav remove ai ok-ai
 
 **Notes**:
 - Hostname must be resolvable (DNS or `/etc/hosts`)
+- Aliases must be bare file names (see Alias names above): `add` refuses any other (exit 22) before changing anything, `remove` skips it with a warning
 - Ad-hoc hosts are NOT included in cluster operations
 - Use `hosts.conf` for cluster membership
 
@@ -305,7 +307,7 @@ $ oknav uptime
  09:15:24 up 32 days, 14:55,  0 users,  load average: 0.08, 0.03, 0.01
 ```
 
-In parallel mode (`-p`), output is collected and displayed in server order after all complete.
+In parallel mode (`-p`), output is collected and displayed in server order after all complete. Each server's stdout and stderr are collected together and printed on stdout. In sequential mode a per-server timeout or exec message goes to stderr.
 
 ## Development
 
@@ -365,10 +367,11 @@ bats tests/oknav.bats --filter "parallel"
 | Code | Tool | Meaning |
 |------|------|---------|
 | 0 | both | Success |
-| 1 | both | General error |
+| 1 | both | General error; for `oknav`, also a parallel server job that could not run at all, or a `list -R` probe that left no result |
 | 2 | ok_master | Local-only constraint violated |
-| 22 | both | Invalid option (EINVAL) |
+| 22 | both | Invalid option or value (EINVAL): unknown option; non-numeric `-c`, `-t`, `TIMEOUT` or `OKNAV_CONNECT_TIMEOUT`; a user that is not a plain login name; an `add` alias that is not a bare file name; a malformed relay host |
 | 21 | ok_master | Direct execution (must use symlink) |
+| 130, 143 | oknav | Interrupted by SIGINT or SIGTERM (temporary files are removed first) |
 
 **Per-server status codes** (from `timeout(1)`, shown as output messages by `oknav` — absorbed, not propagated as exit codes):
 
@@ -383,11 +386,14 @@ bats tests/oknav.bats --filter "parallel"
 
 | Variable | Description |
 |----------|-------------|
-| `OKNAV_CONNECT_TIMEOUT` | Override default SSH connect timeout (default: 10) |
+| `OKNAV_CONNECT_TIMEOUT` | Override default SSH connect timeout in whole seconds (default: 10); any other value exits 22 |
 | `OKNAV_HOSTS_CONF` | Override hosts.conf location |
 | `OKNAV_RELAY` | Override relay host for ok_master (set to `none` to disable) |
 | `OKNAV_TARGET_DIR` | Override target directory for `oknav list` (defaults to `/usr/local/bin`) |
+| `TIMEOUT` | Default per-server execution timeout for `oknav` in whole seconds (default: 180; `-t` overrides it); any other value exits 22 |
 | `XDG_RUNTIME_DIR` | Temp file location (falls back to `/tmp` when unset, e.g. under sudo or cron) |
+
+`PATH` is not inherited: `oknav` and `ok_master` set it to `/usr/local/bin:/usr/bin:/bin` before running anything. ssh, and any command ssh starts itself (a `ProxyCommand` or `LocalCommand` from ssh_config), sees only that `PATH`.
 
 ### File Structure
 

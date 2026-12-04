@@ -274,4 +274,29 @@ load test_helper
   [[ "${lines[2]}" == "server3" ]]
 }
 
+# ==============================================================================
+# Library contract: sourcing has no side effects on the caller
+# ==============================================================================
+
+@test "sourcing the library leaves the caller's shell options alone" {
+  run bash -c 'set +eu +o pipefail; shopt -u inherit_errexit
+    export SCRIPT_NAME=test
+    source '"${PROJECT_DIR}"'/common.inc.sh
+    [[ $- != *e* && $- != *u* ]] && ! shopt -qo pipefail && ! shopt -q inherit_errexit && echo CLEAN'
+  [[ "$output" == CLEAN ]]
+}
+
+@test "sourcing the library runs no hostname command (the caller captures it)" {
+  export MOCK_LOG
+  cat > "${MOCK_BIN}/hostname" <<EOF
+#!/bin/bash
+echo "HOSTNAME_CALL: \$*" >> "$MOCK_LOG"
+echo mockhost
+EOF
+  chmod +x "${MOCK_BIN}/hostname"
+  run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh'
+  ((status == 0))
+  assert_mock_not_called "HOSTNAME_CALL"
+}
+
 #fin

@@ -316,4 +316,78 @@ run_ok_master_debug() {
   assert_output_contains "Cannot run"
 }
 
+# ==============================================================================
+# Hardening: input that could become an ssh option or run a command
+# ==============================================================================
+# ssh is /usr/bin/ssh (not mockable), so each probe plants a ProxyCommand or an
+# arithmetic subscript that creates a file if the guard is missing. --no-relay
+# keeps a relay.conf on the test machine out of the picture.
+
+@test "-u value that starts with a dash is rejected before ssh runs" {
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  cd "$TEST_TEMP_DIR" || return 1
+  run timeout 20s ./ok0 --no-relay -u "-oProxyCommand=touch ${TEST_TEMP_DIR}/pwned #" true
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 22))
+  assert_output_contains "Invalid user"
+}
+
+@test "an unusable USER from the environment is rejected" {
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  cd "$TEST_TEMP_DIR" || return 1
+  run timeout 20s env USER='-oBatchMode=yes' ./ok0 --no-relay true
+  ((status == 22))
+  assert_output_contains "Invalid user"
+}
+
+@test "a remote command that starts with a dash is never read as an ssh option" {
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  cd "$TEST_TEMP_DIR" || return 1
+  # Without -- before the destination, ssh parses later words as options again
+  run timeout 20s ./ok0 --no-relay -- "-oProxyCommand=touch ${TEST_TEMP_DIR}/pwned #"
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+}
+
+@test "debug output shows -- before the ssh destination" {
+  run_ok_master_debug ok0 uptime
+  assert_output_contains "-- ${USER:-root}@server0.test.local"
+}
+
+@test "OKNAV_CONNECT_TIMEOUT must be a whole number (no arithmetic injection)" {
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  cd "$TEST_TEMP_DIR" || return 1
+  run env OKNAV_CONNECT_TIMEOUT="PATH[\$(touch ${TEST_TEMP_DIR}/pwned)]" ./ok0 -V
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 22))
+  assert_output_contains "OKNAV_CONNECT_TIMEOUT"
+}
+
+@test "a leading zero in OKNAV_CONNECT_TIMEOUT or -c means decimal, not octal" {
+  export OKNAV_CONNECT_TIMEOUT=08
+  run_ok_master_debug ok0 uptime
+  assert_output_contains "CONN_TIMEOUT = 8s"
+  unset OKNAV_CONNECT_TIMEOUT
+  run_ok_master_debug ok0 -c 010 uptime
+  assert_output_contains "CONN_TIMEOUT = 10s"
+}
+
+@test "PATH is pinned: a realpath planted earlier in PATH is never run" {
+  # The real script (not a rewritten test copy), reached through a symlink
+  mkdir -p "${TEST_TEMP_DIR}/trojan"
+  cat > "${TEST_TEMP_DIR}/trojan/realpath" <<EOF
+#!/bin/bash
+touch "${TEST_TEMP_DIR}/pwned"
+exec /usr/bin/realpath "\$@"
+EOF
+  chmod +x "${TEST_TEMP_DIR}/trojan/realpath"
+  ln -s "${PROJECT_DIR}/ok_master" "${TEST_TEMP_DIR}/ok0"
+  run env PATH="${TEST_TEMP_DIR}/trojan:${PATH}" "${TEST_TEMP_DIR}/ok0" -V
+  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  ((status == 0))
+}
+
 #fin

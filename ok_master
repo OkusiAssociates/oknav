@@ -22,7 +22,9 @@
 #   1   General error
 #   2   Local-only constraint violated (server restricted to specific host)
 #   21  Invalid state (must invoke via symlink, not as 'ok_master')
-#   22  Invalid option (EINVAL)
+#   22  Invalid option or value (EINVAL): unknown option, a user name that is
+#       not a plain login name, a non-numeric OKNAV_CONNECT_TIMEOUT or
+#       --connect-timeout, or a malformed relay host
 #
 # Related:
 #   oknav          - Cluster orchestrator (multi-server commands)
@@ -32,6 +34,10 @@
 # ==============================================================================
 set -euo pipefail
 shopt -s inherit_errexit shift_verbose extglob nullglob
+# Fixed before the first external command (realpath, below), so an inherited
+# PATH cannot choose which realpath, hostname or ssh-spawned tool runs. System
+# directories only: oknav runs this script as root through sudo.
+declare -rx PATH=/usr/local/bin:/usr/bin:/bin
 
 #shellcheck disable=SC2155  # accepted: declare masks realpath's exit status (BCS0103)
 declare -r SCRIPT_PATH=$(realpath -- "$0")
@@ -39,17 +45,22 @@ declare -r SCRIPT_DIR=${SCRIPT_PATH%/*}
 declare -r SCRIPT_NAME=${SCRIPT_PATH##*/}
 
 #shellcheck source=common.inc.sh
-source "$SCRIPT_DIR"/common.inc.sh || exit 1
+source -- "$SCRIPT_DIR"/common.inc.sh || exit 1
 
 # ------------------------------------------------------------------------------
 # Configuration (derived from invocation and options)
 # ------------------------------------------------------------------------------
 declare -- SERVER=${0##*/}         # Target: symlink name, NOT readlink result
-declare -- SSH_USER=${USER:-root}  # SSH target user (read env $USER as default)
+declare -- SSH_USER=${USER:-root}  # SSH target user (env $USER by default; checked after parsing)
 declare -- CURDIR=''               # Remote directory (-d preserves PWD)
 declare -- CMD=''                  # Remote command (empty = interactive shell)
 declare -- SSHOPTS=''              # SSH options (-t for interactive)
-declare -i CONNECT_TIMEOUT=${OKNAV_CONNECT_TIMEOUT:-10}  # SSH handshake timeout
+# The environment is outside input: an integer declaration would evaluate it as
+# arithmetic, and a subscript in it runs a command. Whole seconds only.
+[[ ${OKNAV_CONNECT_TIMEOUT:-10} =~ ^[0-9]+$ ]] \
+  || die 22 "Invalid OKNAV_CONNECT_TIMEOUT ${OKNAV_CONNECT_TIMEOUT@Q} (whole seconds)"
+# 10#: read as decimal; a leading zero would mean octal (010 = 8, 08 = error)
+declare -i CONNECT_TIMEOUT=$((10#${OKNAV_CONNECT_TIMEOUT:-10}))  # SSH handshake timeout
 declare -- RELAY=''                # Relay host for ProxyCommand failover
 declare -i NO_RELAY=0             # Disable relay for this invocation
 
@@ -102,7 +113,7 @@ while (($#)); do
     -c|--connect-timeout)
                   noarg "$@"; shift
                   [[ $1 =~ ^[0-9]+$ ]] || die 22 "Invalid connect-timeout value ${1@Q}"
-                  CONNECT_TIMEOUT=$1 ;;
+                  CONNECT_TIMEOUT=$((10#$1)) ;;
     -d|--dir)     CURDIR=$PWD ;;
     -R|--relay)   noarg "$@"; shift; RELAY=$1 ;;
     --no-relay)   NO_RELAY=1 ;;
@@ -129,6 +140,10 @@ if [[ $(basename -- "$SERVER") == "$SCRIPT_NAME" ]]; then
     '  oknav add myserver.example.com myserver' \
     '  oknav list'
 fi
+
+# The user becomes the front of the ssh destination: a plain login name only,
+# never a word ssh could read as an option (-u or $USER starting with -)
+[[ $SSH_USER =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]] || die 22 "Invalid user ${SSH_USER@Q}"
 
 # ------------------------------------------------------------------------------
 # get_relay() - Resolve relay host from CLI flag, env var, or config file
@@ -160,8 +175,10 @@ get_relay() {
 # Server Resolution: symlink name → FQDN via hosts.conf
 # Returns: 0 found, 1 not found (use as hostname), 2 constraint violation
 # ------------------------------------------------------------------------------
+# resolve_alias checks (local-only:HOST) against this machine's name
+HOSTNAME=$(hostname) || die 1 'Cannot determine hostname'
 #shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
-load_hosts_conf
+load_hosts_conf || die 1  # load_hosts_conf has printed the reason
 declare -- ALIAS="$SERVER"
 SERVER=$(resolve_alias "$ALIAS") || {
   case $? in
@@ -194,7 +211,7 @@ if ((DEBUG)); then
   >&2 echo "  RELAY   = $_relay"
   [[ -z $CURDIR ]] || >&2 echo "  CURDIR  = $CURDIR"
   >&2 echo "  COMMAND = ${CMD:-<interactive shell>}"
-  >&2 echo "  SSH     = ssh -o ConnectTimeout=$CONNECT_TIMEOUT $SSHOPTS ${SSH_USER}@${SERVER}"
+  >&2 echo "  SSH     = ssh -o ConnectTimeout=$CONNECT_TIMEOUT $SSHOPTS -- ${SSH_USER}@${SERVER}"
   >&2 echo
 fi
 
@@ -214,7 +231,10 @@ fi
 
 if [[ -z $relay_target ]]; then
   # No relay configured — exec directly (zero overhead, original behavior)
-  exec /usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD"
+  # -- before the destination in every ssh call: without it ssh parses the
+  # words after the destination as options again (a remote command such as
+  # '-oProxyCommand=...' would run that command here)
+  exec /usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" $SSHOPTS -- "${SSH_USER}@${SERVER}" "$CMD"
 fi
 
 # Relay configured — try direct first, and relay only if that connection never
@@ -234,7 +254,7 @@ local_cmd="touch -- $(printf %q "$marker_dir"/connected)"
 declare -i ssh_exit=0
 /usr/bin/ssh -o ConnectTimeout="$CONNECT_TIMEOUT" \
   -o PermitLocalCommand=yes -o LocalCommand="${local_cmd//%/%%}" \
-  $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD" || ssh_exit=$?
+  $SSHOPTS -- "${SSH_USER}@${SERVER}" "$CMD" || ssh_exit=$?
 
 if ((ssh_exit == 255)) && [[ -e $marker_dir/connected ]]; then
   debug 'Exit 255 after the connection was up: not relaying'
@@ -242,10 +262,10 @@ elif ((ssh_exit == 255)); then
   rm -rf -- "$marker_dir"  # exec never returns, so the EXIT trap would not run
   info "Direct connection failed, relaying via ${relay_target}..."
   exec /usr/bin/ssh \
-    -o "ProxyCommand=ssh -o ConnectTimeout=${CONNECT_TIMEOUT} -W %h:%p ${relay_target}" \
+    -o "ProxyCommand=ssh -o ConnectTimeout=${CONNECT_TIMEOUT} -W %h:%p -- ${relay_target}" \
     -o ConnectTimeout="$CONNECT_TIMEOUT" \
     -o ServerAliveInterval=5 -o ServerAliveCountMax=2 \
-    $SSHOPTS "${SSH_USER}@${SERVER}" "$CMD"
+    $SSHOPTS -- "${SSH_USER}@${SERVER}" "$CMD"
 fi
 exit "$ssh_exit"
 #fin

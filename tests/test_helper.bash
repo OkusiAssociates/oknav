@@ -98,8 +98,8 @@ create_mock_sudo() {
 #!/bin/bash
 # Mock sudo: log and execute without actual privilege escalation
 echo "SUDO_CALL: \$*" >> "$MOCK_LOG"
-# Execute the command (first arg after sudo)
-"\$@"
+# Execute the command (first arg after sudo, after the -- that ends sudo's options)
+[[ \${1:-} == -- ]] && shift; "\$@"
 EOF
   chmod +x "${MOCK_BIN}/sudo"
 }
@@ -134,6 +134,34 @@ EOF
   chmod +x "${MOCK_BIN}/hostname"
 }
 
+# create_mock_launcher() - Stub server launchers (ok0, ok1 ...) in MOCK_BIN
+# Usage: create_mock_launcher <name>...
+# The mock sudo runs its arguments, so without a stub `sudo ok0` would reach
+# the launcher installed in /usr/local/bin and go out to the network.
+create_mock_launcher() {
+  local name
+  export MOCK_LOG
+  for name in "$@"; do
+    cat > "${MOCK_BIN}/${name}" <<EOF || { >&2 echo "create_mock_launcher: cannot write ${name}"; return 1; }
+#!/bin/bash
+echo "LAUNCHER_CALL: ${name} \$*" >> "$MOCK_LOG"
+EOF
+    chmod +x -- "${MOCK_BIN}/${name}" || { >&2 echo "create_mock_launcher: cannot chmod ${name}"; return 1; }
+  done
+}
+
+# copy_script() - Copy a project script into a test directory, mocks visible
+# Usage: copy_script <name> <dest_dir>
+# oknav and ok_master pin PATH (declare -rx PATH=...) so an inherited PATH
+# cannot substitute a command. The copy gets MOCK_BIN put in front of that
+# line, so the test's mocks still win; the scripts in the repo are untouched.
+copy_script() {
+  local name="$1" dest_dir="$2"
+  cp -- "${PROJECT_DIR}/${name}" "${dest_dir}/" || { >&2 echo "copy_script: cannot copy ${name}"; return 1; }
+  sed -i -- "s|^declare -rx PATH=|declare -rx PATH=${MOCK_BIN}:|" "${dest_dir}/${name}" \
+    || { >&2 echo "copy_script: cannot pin MOCK_BIN in ${dest_dir}/${name}"; return 1; }
+}
+
 # create_server_symlinks() - Create ok* symlinks for testing
 # Usage: create_server_symlinks <target_dir> [servers...]
 # Example: create_server_symlinks "$TEST_TEMP_DIR" ok0 ok1 ok2
@@ -148,7 +176,7 @@ create_server_symlinks() {
   fi
 
   # Copy ok_master to target dir
-  cp "${PROJECT_DIR}/ok_master" "${target_dir}/"
+  copy_script ok_master "$target_dir"
   cp "${PROJECT_DIR}/common.inc.sh" "${target_dir}/"
 
   # Create symlinks
@@ -314,7 +342,7 @@ run_oknav() {
   create_mock_timeout
 
   # Copy oknav script
-  cp "${PROJECT_DIR}/oknav" "${TEST_TEMP_DIR}/"
+  copy_script oknav "$TEST_TEMP_DIR"
 
   # Export environment for subprocess
   export PATH MOCK_LOG
