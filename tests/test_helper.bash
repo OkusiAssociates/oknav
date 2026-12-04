@@ -10,8 +10,15 @@
 #   - MOCK_BIN directory for mock executables
 #   - setup/teardown functions for test isolation
 #   - Mock creation utilities
-#   - Custom assertions
+#   - Custom assertions (failure messages go to stderr; bats shows both
+#     streams for a failing test)
+#
+# Every helper that creates files returns 1 with a message on stderr if a
+# step fails, instead of leaving the test to run against a half-built setup.
 # ==============================================================================
+
+[[ ${BASH_SOURCE[0]} != "$0" ]] \
+  || { >&2 echo 'test_helper.bash: load it from a bats test, do not run it'; exit 1; }
 
 # Paths
 export TEST_DIR="${BATS_TEST_DIRNAME}"
@@ -35,13 +42,15 @@ export ORIG_HOSTNAME="${HOSTNAME:-}"
 # Creates isolated temp directory and mock bin directory
 setup() {
   # Create unique temp directory for this test
-  TEST_TEMP_DIR=$(mktemp -d "${BATS_TMPDIR}/oknav-test-XXXXXX")
+  TEST_TEMP_DIR=$(mktemp -d -- "${BATS_TMPDIR}/oknav-test-XXXXXX") \
+    || { >&2 echo 'setup: cannot create the test directory'; return 1; }
   MOCK_BIN="${TEST_TEMP_DIR}/mock-bin"
   MOCK_LOG="${TEST_TEMP_DIR}/mock.log"
 
-  mkdir -p "$MOCK_BIN"
+  mkdir -p -- "$MOCK_BIN" || { >&2 echo "setup: cannot create ${MOCK_BIN}"; return 1; }
 
   # Prepend mock bin to PATH
+  #bcscheck disable=BCS1002  # the mocks in MOCK_BIN must shadow the real commands
   export PATH="${MOCK_BIN}:${ORIG_PATH}"
 
   # Set SCRIPT_NAME for common.inc.sh (required before sourcing)
@@ -52,6 +61,7 @@ setup() {
 # Cleans up temp directories and restores environment
 teardown() {
   # Restore original PATH
+  #bcscheck disable=BCS1002  # puts back the PATH that setup() saved
   export PATH="${ORIG_PATH}"
 
   # Restore hostname
@@ -62,7 +72,7 @@ teardown() {
 
   # Clean up temp directory
   if [[ -n "$TEST_TEMP_DIR" && -d "$TEST_TEMP_DIR" ]]; then
-    rm -rf "$TEST_TEMP_DIR"
+    rm -rf -- "$TEST_TEMP_DIR"
   fi
 }
 
@@ -79,13 +89,13 @@ create_mock_ssh() {
   # Export MOCK_LOG so subprocesses can use it
   export MOCK_LOG
 
-  cat > "${MOCK_BIN}/ssh" <<EOF
+  cat > "${MOCK_BIN}/ssh" <<EOF || { >&2 echo 'create_mock_ssh: cannot write the mock'; return 1; }
 #!/bin/bash
 echo "SSH_CALL: \$*" >> "$MOCK_LOG"
 ${output:+echo "$output"}
 exit $exit_code
 EOF
-  chmod +x "${MOCK_BIN}/ssh"
+  chmod +x -- "${MOCK_BIN}/ssh" || { >&2 echo 'create_mock_ssh: cannot chmod the mock'; return 1; }
 }
 
 # create_mock_sudo() - Create mock sudo that executes command without privilege
@@ -94,14 +104,14 @@ create_mock_sudo() {
   # Export MOCK_LOG so subprocesses can use it
   export MOCK_LOG
 
-  cat > "${MOCK_BIN}/sudo" <<EOF
+  cat > "${MOCK_BIN}/sudo" <<EOF || { >&2 echo 'create_mock_sudo: cannot write the mock'; return 1; }
 #!/bin/bash
 # Mock sudo: log and execute without actual privilege escalation
 echo "SUDO_CALL: \$*" >> "$MOCK_LOG"
 # Execute the command (first arg after sudo, after the -- that ends sudo's options)
 [[ \${1:-} == -- ]] && shift; "\$@"
 EOF
-  chmod +x "${MOCK_BIN}/sudo"
+  chmod +x -- "${MOCK_BIN}/sudo" || { >&2 echo 'create_mock_sudo: cannot chmod the mock'; return 1; }
 }
 
 # create_mock_timeout() - Create mock timeout command
@@ -112,14 +122,14 @@ create_mock_timeout() {
   # Export MOCK_LOG so subprocesses can use it
   export MOCK_LOG
 
-  cat > "${MOCK_BIN}/timeout" <<EOF
+  cat > "${MOCK_BIN}/timeout" <<EOF || { >&2 echo 'create_mock_timeout: cannot write the mock'; return 1; }
 #!/bin/bash
 echo "TIMEOUT_CALL: \$*" >> "$MOCK_LOG"
 shift  # Remove timeout duration
 "\$@"  # Execute remaining command
 exit $exit_code
 EOF
-  chmod +x "${MOCK_BIN}/timeout"
+  chmod +x -- "${MOCK_BIN}/timeout" || { >&2 echo 'create_mock_timeout: cannot chmod the mock'; return 1; }
 }
 
 # create_mock_hostname() - Create mock hostname command
@@ -127,11 +137,11 @@ EOF
 create_mock_hostname() {
   local hostname="$1"
 
-  cat > "${MOCK_BIN}/hostname" <<EOF
+  cat > "${MOCK_BIN}/hostname" <<EOF || { >&2 echo 'create_mock_hostname: cannot write the mock'; return 1; }
 #!/bin/bash
 echo "$hostname"
 EOF
-  chmod +x "${MOCK_BIN}/hostname"
+  chmod +x -- "${MOCK_BIN}/hostname" || { >&2 echo 'create_mock_hostname: cannot chmod the mock'; return 1; }
 }
 
 # create_mock_launcher() - Stub server launchers (ok0, ok1 ...) in MOCK_BIN
@@ -169,6 +179,7 @@ create_server_symlinks() {
   local target_dir="$1"
   shift
   local servers=("$@")
+  local -- server
 
   # Default to ok0, ok1, ok2 if no servers specified
   if ((${#servers[@]} == 0)); then
@@ -176,12 +187,14 @@ create_server_symlinks() {
   fi
 
   # Copy ok_master to target dir
-  copy_script ok_master "$target_dir"
-  cp "${PROJECT_DIR}/common.inc.sh" "${target_dir}/"
+  copy_script ok_master "$target_dir" || return 1  # copy_script has said why
+  cp -- "${PROJECT_DIR}/common.inc.sh" "${target_dir}/" \
+    || { >&2 echo 'create_server_symlinks: cannot copy common.inc.sh'; return 1; }
 
   # Create symlinks
   for server in "${servers[@]}"; do
-    ln -sf ok_master "${target_dir}/${server}"
+    ln -sf -- ok_master "${target_dir}/${server}" \
+      || { >&2 echo "create_server_symlinks: cannot create ${server}"; return 1; }
   done
 }
 
@@ -208,7 +221,8 @@ create_hosts_conf() {
   {
     echo "# Test hosts.conf"
     printf '%s\n' "${entries[@]}"
-  } > "${target_dir}/hosts.conf"
+  } > "${target_dir}/hosts.conf" \
+    || { >&2 echo "create_hosts_conf: cannot write ${target_dir}/hosts.conf"; return 1; }
 
   # Export override so tests use this hosts.conf instead of /etc/oknav/hosts.conf
   export OKNAV_HOSTS_CONF="${target_dir}/hosts.conf"
@@ -223,8 +237,8 @@ create_hosts_conf() {
 assert_output_contains() {
   local expected="$1"
   if [[ "$output" != *"$expected"* ]]; then
-    echo "Expected output to contain: $expected"
-    echo "Actual output: $output"
+    >&2 echo "Expected output to contain: $expected"
+    >&2 echo "Actual output: $output"
     return 1
   fi
 }
@@ -234,8 +248,8 @@ assert_output_contains() {
 assert_output_not_contains() {
   local unexpected="$1"
   if [[ "$output" == *"$unexpected"* ]]; then
-    echo "Expected output NOT to contain: $unexpected"
-    echo "Actual output: $output"
+    >&2 echo "Expected output NOT to contain: $unexpected"
+    >&2 echo "Actual output: $output"
     return 1
   fi
 }
@@ -245,9 +259,10 @@ assert_output_not_contains() {
 assert_line_contains() {
   local line_num="$1"
   local expected="$2"
+  # shellcheck disable=SC2154  # lines is set by bats' run
   if [[ "${lines[$line_num]}" != *"$expected"* ]]; then
-    echo "Expected line $line_num to contain: $expected"
-    echo "Actual line: ${lines[$line_num]}"
+    >&2 echo "Expected line $line_num to contain: $expected"
+    >&2 echo "Actual line: ${lines[$line_num]}"
     return 1
   fi
 }
@@ -259,14 +274,14 @@ assert_mock_called() {
   local expected_args="$2"
 
   if [[ ! -f "$MOCK_LOG" ]]; then
-    echo "Mock log not found: $MOCK_LOG"
+    >&2 echo "Mock log not found: $MOCK_LOG"
     return 1
   fi
 
-  if ! grep -q "${call_type}:.*${expected_args}" "$MOCK_LOG"; then
-    echo "Expected mock call: ${call_type}: ... ${expected_args}"
-    echo "Actual calls:"
-    cat "$MOCK_LOG"
+  if ! grep -q -- "${call_type}:.*${expected_args}" "$MOCK_LOG"; then
+    >&2 echo "Expected mock call: ${call_type}: ... ${expected_args}"
+    >&2 echo "Actual calls:"
+    >&2 cat -- "$MOCK_LOG"
     return 1
   fi
 }
@@ -276,10 +291,10 @@ assert_mock_called() {
 assert_mock_not_called() {
   local call_type="$1"
 
-  if [[ -f "$MOCK_LOG" ]] && grep -q "${call_type}:" "$MOCK_LOG"; then
-    echo "Expected no mock calls of type: ${call_type}"
-    echo "But found:"
-    grep "${call_type}:" "$MOCK_LOG"
+  if [[ -f "$MOCK_LOG" ]] && grep -q -- "${call_type}:" "$MOCK_LOG"; then
+    >&2 echo "Expected no mock calls of type: ${call_type}"
+    >&2 echo "But found:"
+    >&2 grep -- "${call_type}:" "$MOCK_LOG"
     return 1
   fi
 }
@@ -289,7 +304,7 @@ assert_mock_not_called() {
 assert_file_exists() {
   local file="$1"
   if [[ ! -f "$file" ]]; then
-    echo "Expected file to exist: $file"
+    >&2 echo "Expected file to exist: $file"
     return 1
   fi
 }
@@ -299,7 +314,7 @@ assert_file_exists() {
 assert_file_not_exists() {
   local file="$1"
   if [[ -f "$file" ]]; then
-    echo "Expected file NOT to exist: $file"
+    >&2 echo "Expected file NOT to exist: $file"
     return 1
   fi
 }
@@ -313,7 +328,7 @@ assert_file_not_exists() {
 source_common() {
   export SCRIPT_NAME="${1:-test}"
   # shellcheck source=../common.inc.sh
-  source "${PROJECT_DIR}/common.inc.sh"
+  source -- "${PROJECT_DIR}/common.inc.sh"
 }
 
 # run_ok_master() - Run ok_master via symlink with mocked SSH
@@ -323,31 +338,31 @@ run_ok_master() {
   local symlink_name="$1"
   shift
 
-  create_server_symlinks "$TEST_TEMP_DIR"
-  create_mock_ssh
+  create_server_symlinks "$TEST_TEMP_DIR" || return 1
+  create_mock_ssh 0 || return 1
 
   # Export environment for subprocess
   export PATH MOCK_LOG
 
   # Run via symlink (cd required for script to find common.inc.sh)
-  cd "$TEST_TEMP_DIR" || return 1
+  cd -- "$TEST_TEMP_DIR" || return 1
   run "./${symlink_name}" "$@"
 }
 
 # run_oknav() - Run oknav orchestrator with mocked commands
 # Usage: run_oknav [args...]
 run_oknav() {
-  create_server_symlinks "$TEST_TEMP_DIR"
-  create_mock_sudo
-  create_mock_timeout
+  create_server_symlinks "$TEST_TEMP_DIR" || return 1
+  create_mock_sudo || return 1
+  create_mock_timeout 0 || return 1
 
   # Copy oknav script
-  copy_script oknav "$TEST_TEMP_DIR"
+  copy_script oknav "$TEST_TEMP_DIR" || return 1
 
   # Export environment for subprocess
   export PATH MOCK_LOG
 
-  cd "$TEST_TEMP_DIR" || return 1
+  cd -- "$TEST_TEMP_DIR" || return 1
   run "./oknav" "$@"
 }
 
