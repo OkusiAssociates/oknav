@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#shellcheck disable=SC2015
+#shellcheck disable=SC2015  # BCS idiom: cond && action ||: (the ||: keeps errexit quiet)
 # ==============================================================================
 # OKnav - Individual Server SSH Handler
 # ==============================================================================
@@ -33,7 +33,7 @@
 set -euo pipefail
 shopt -s inherit_errexit shift_verbose extglob nullglob
 
-#shellcheck disable=SC2155
+#shellcheck disable=SC2155  # accepted: declare masks realpath's exit status (BCS0103)
 declare -r SCRIPT_PATH=$(realpath -- "$0")
 declare -r SCRIPT_DIR=${SCRIPT_PATH%/*}
 declare -r SCRIPT_NAME=${SCRIPT_PATH##*/}
@@ -160,7 +160,7 @@ get_relay() {
 # Server Resolution: symlink name → FQDN via hosts.conf
 # Returns: 0 found, 1 not found (use as hostname), 2 constraint violation
 # ------------------------------------------------------------------------------
-#shellcheck disable=SC2119
+#shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
 load_hosts_conf
 declare -- ALIAS="$SERVER"
 SERVER=$(resolve_alias "$ALIAS") || {
