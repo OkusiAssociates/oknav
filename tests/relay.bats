@@ -4,8 +4,9 @@
 # ==============================================================================
 # Tests for ok_master's relay failover logic.
 #
-# ok_master invokes /usr/bin/ssh by hardcoded absolute path, so the actual
-# fallback exec path cannot be mocked via PATH. These tests verify:
+# ok_master invokes /usr/bin/ssh by absolute path; the test copies call the
+# mock ssh instead (see copy_script), except where a test runs the real ssh
+# to localhost on purpose. These tests verify:
 #   1. get_relay() priority resolution (--relay > OKNAV_RELAY > conf file)
 #   2. Debug output (-D) shows the resolved RELAY value
 #   3. --no-relay disables relay regardless of other settings
@@ -27,11 +28,12 @@ run_relay_debug() {
 
   create_server_symlinks "$TEST_TEMP_DIR" "$symlink_name"
   create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local  ${symlink_name}"
+  create_mock_ssh || return 1
 
   cd "$TEST_TEMP_DIR" || return 1
-  # 1s timeout because ok_master will try /usr/bin/ssh and fail; we only need
-  # the debug output emitted before the SSH invocation.
-  run timeout 1s "./${symlink_name}" -D "$@" 2>&1 || true
+  # -D prints the connection parameters; the test copy then runs the mock ssh
+  # (copy_script points it at MOCK_BIN), so nothing connects
+  run "./${symlink_name}" -D "$@"
 }
 
 # ==============================================================================
@@ -160,13 +162,14 @@ run_relay_debug() {
 # ==============================================================================
 # ssh exits 255 both when it cannot connect and when an established session
 # ends badly. Only the first may be retried through the relay; retrying the
-# second runs the command twice. These tests use real ssh to localhost, since
-# ok_master calls /usr/bin/ssh by absolute path, and skip when that is not set
-# up. A relay of relay.invalid fails fast; a relay of localhost works.
+# second runs the command twice. These tests need the real ssh, so they talk
+# to localhost only, hand ssh straight to /usr/bin/ssh (see run_with_relay),
+# and skip when key-based ssh to localhost is not set up. A relay of
+# relay.invalid fails fast; a relay of localhost works.
 
 # Helper: skip unless key-based ssh to localhost works without prompting
 require_localhost_ssh() {
-  ssh -o BatchMode=yes -o ConnectTimeout=3 localhost true 2>/dev/null \
+  /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=3 localhost true 2>/dev/null \
     || skip 'needs key-based ssh to localhost'
 }
 
@@ -177,6 +180,8 @@ run_with_relay() {
   shift 2
   create_server_symlinks "$TEST_TEMP_DIR" ok0
   create_hosts_conf "$TEST_TEMP_DIR" "${target}  ok0"
+  # Replace the guard: these tests run the real ssh, deliberately
+  printf '#!/bin/bash\nexec /usr/bin/ssh "$@"\n' > "${MOCK_BIN}/ssh"
   export XDG_RUNTIME_DIR="${TEST_TEMP_DIR}/run"
   mkdir -p "$XDG_RUNTIME_DIR"
   cd "$TEST_TEMP_DIR" || return 1

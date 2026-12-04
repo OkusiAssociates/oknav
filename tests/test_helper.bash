@@ -55,11 +55,18 @@ setup() {
 
   # Set SCRIPT_NAME for common.inc.sh (required before sourcing)
   export SCRIPT_NAME="test"
+
+  create_guard_mocks || return 1
 }
 
 # teardown() - Called after each test
-# Cleans up temp directories and restores environment
+# Fails the test if it reached an unmocked sudo or ssh, or an installed
+# launcher (see create_guard_mocks), then cleans up and restores environment
 teardown() {
+  local -- leaks=''
+  [[ ! -f ${MOCK_LOG:-} ]] \
+    || leaks=$(grep -E -- '^(UNMOCKED_CALL|INSTALLED_LAUNCHER):' "$MOCK_LOG") ||:
+
   # Restore original PATH
   #bcscheck disable=BCS1002  # puts back the PATH that setup() saved
   export PATH="${ORIG_PATH}"
@@ -72,13 +79,38 @@ teardown() {
 
   # Clean up temp directory
   if [[ -n "$TEST_TEMP_DIR" && -d "$TEST_TEMP_DIR" ]]; then
-    rm -rf -- "$TEST_TEMP_DIR"
+    # Warn and go on: the leak report below must still run
+    rm -rf -- "$TEST_TEMP_DIR" || >&2 echo "teardown: cannot remove ${TEST_TEMP_DIR@Q}"
+  fi
+
+  if [[ -n $leaks ]]; then
+    >&2 echo 'Test isolation: this test reached a real command; mock it:'
+    >&2 echo "$leaks"
+    return 1
   fi
 }
 
 # ==============================================================================
 # Mock Creation Utilities
 # ==============================================================================
+
+# create_guard_mocks() - Default sudo and ssh that refuse to run (setup calls it)
+# The scripts under test put MOCK_BIN first in their pinned PATH, so without
+# these a test that forgets a mock would run the real sudo (as root) or ssh
+# and reach the network. Each logs UNMOCKED_CALL, which fails the test in
+# teardown. create_mock_sudo and create_mock_ssh replace them.
+create_guard_mocks() {
+  local -- name
+  for name in sudo ssh; do
+    cat > "${MOCK_BIN}/${name}" <<EOF || { >&2 echo "create_guard_mocks: cannot write ${name}"; return 1; }
+#!/bin/bash
+echo "UNMOCKED_CALL: ${name} \$*" >> "$MOCK_LOG"
+>&2 echo "test guard: ${name} is not mocked in this test; the real one was not run"
+exit 97
+EOF
+    chmod +x -- "${MOCK_BIN}/${name}" || { >&2 echo "create_guard_mocks: cannot chmod ${name}"; return 1; }
+  done
+}
 
 # create_mock_ssh() - Create mock SSH that logs calls
 # Usage: create_mock_ssh [exit_code] [output]
@@ -109,7 +141,17 @@ create_mock_sudo() {
 # Mock sudo: log and execute without actual privilege escalation
 echo "SUDO_CALL: \$*" >> "$MOCK_LOG"
 # Execute the command (first arg after sudo, after the -- that ends sudo's options)
-[[ \${1:-} == -- ]] && shift; "\$@"
+[[ \${1:-} == -- ]] && shift
+# ...unless it is an installed launcher (a link to ok_master outside this
+# test's directory): that would connect for real. create_mock_launcher stubs
+# the launchers a test needs.
+cmd=\$(type -P -- "\${1:-}") || cmd=''
+if [[ -n \$cmd && \$cmd != "$TEST_TEMP_DIR"/* && \$(readlink -f -- "\$cmd") == */ok_master ]]; then
+  echo "INSTALLED_LAUNCHER: \$cmd \$*" >> "$MOCK_LOG"
+  >&2 echo "test guard: refusing to run the installed launcher \$cmd"
+  exit 97
+fi
+"\$@"
 EOF
   chmod +x -- "${MOCK_BIN}/sudo" || { >&2 echo 'create_mock_sudo: cannot chmod the mock'; return 1; }
 }
@@ -165,11 +207,15 @@ EOF
 # oknav and ok_master pin PATH (declare -rx PATH=...) so an inherited PATH
 # cannot substitute a command. The copy gets MOCK_BIN put in front of that
 # line, so the test's mocks still win; the scripts in the repo are untouched.
+# ok_master also calls /usr/bin/ssh by absolute path (a launcher may be named
+# ssh, and the launcher directory leads PATH); the copy calls plain ssh, so
+# the mock ssh, or the guard, is what runs.
 copy_script() {
   local name="$1" dest_dir="$2"
   cp -- "${PROJECT_DIR}/${name}" "${dest_dir}/" || { >&2 echo "copy_script: cannot copy ${name}"; return 1; }
-  sed -i -- "s|^declare -rx PATH=|declare -rx PATH=${MOCK_BIN}:|" "${dest_dir}/${name}" \
-    || { >&2 echo "copy_script: cannot pin MOCK_BIN in ${dest_dir}/${name}"; return 1; }
+  sed -i -e "s|^declare -rx PATH=|declare -rx PATH=${MOCK_BIN}:|" -e 's|/usr/bin/ssh |ssh |g' \
+    -- "${dest_dir}/${name}" \
+    || { >&2 echo "copy_script: cannot point ${dest_dir}/${name} at MOCK_BIN"; return 1; }
 }
 
 # create_server_symlinks() - Create ok* symlinks for testing
@@ -326,9 +372,11 @@ assert_file_not_exists() {
 # source_common() - Source common.inc.sh in test context
 # Sets required SCRIPT_NAME before sourcing
 source_common() {
+  local -- lib="${PROJECT_DIR}/common.inc.sh"
   export SCRIPT_NAME="${1:-test}"
+  [[ -f $lib ]] || { >&2 echo "source_common: missing ${lib@Q}"; return 1; }
   # shellcheck source=../common.inc.sh
-  source -- "${PROJECT_DIR}/common.inc.sh"
+  source -- "$lib" || { >&2 echo "source_common: cannot source ${lib@Q}"; return 1; }
 }
 
 # run_ok_master() - Run ok_master via symlink with mocked SSH
@@ -353,6 +401,7 @@ run_ok_master() {
 # Usage: run_oknav [args...]
 run_oknav() {
   create_server_symlinks "$TEST_TEMP_DIR" || return 1
+  create_mock_launcher ok0 ok1 ok2 || return 1
   create_mock_sudo || return 1
   create_mock_timeout 0 || return 1
 

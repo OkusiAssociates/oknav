@@ -4,9 +4,10 @@
 # ==============================================================================
 # Tests for individual server SSH connection handler (ok_master)
 #
-# Note: ok_master uses /usr/bin/ssh (absolute path), so we test via:
+# ok_master calls /usr/bin/ssh by absolute path; the test copies call the
+# mock ssh instead (see copy_script), so nothing connects. We test via:
 #   1. Exit codes for option validation
-#   2. Debug output (-D) for command construction verification
+#   2. Debug output (-D) and the mock ssh log for command construction
 #   3. Help/version output verification
 #
 # Run: bats tests/ok_master.bats
@@ -14,8 +15,7 @@
 
 load test_helper
 
-# Helper to run ok_master symlink with hosts.conf
-# Uses debug output since we can't mock /usr/bin/ssh
+# Helper to run ok_master symlink with hosts.conf, debug output and mock ssh
 run_ok_master_debug() {
   local symlink_name="$1"
   shift
@@ -31,10 +31,11 @@ run_ok_master_debug() {
     "server0-batam.test.local  ok0-batam" \
     "devbox.test.local  okdev  (local-only:$(hostname))"
 
+  create_mock_ssh || return 1
   cd "$TEST_TEMP_DIR" || return 1
-  # Add -D to get debug output, but mock SSH to prevent actual connection
-  # Since we can't mock /usr/bin/ssh, we'll check output and let it fail
-  run timeout 1s "./${symlink_name}" -D "$@" 2>&1 || true
+  # -D prints the connection parameters; the test copy then runs the mock ssh
+  # (copy_script points it at MOCK_BIN), so nothing connects
+  run "./${symlink_name}" -D "$@"
 }
 
 # ==============================================================================
@@ -126,9 +127,10 @@ run_ok_master_debug() {
 @test "alias not in hosts.conf uses alias as hostname (debug output)" {
   create_server_symlinks "$TEST_TEMP_DIR" ok99
   create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   # With -D, we can see that SERVER is set to the alias itself
-  run timeout 1s ./ok99 -D uptime 2>&1 || true
+  run ./ok99 -D uptime
   # SERVER should be "ok99" (the alias, since not in hosts.conf)
   assert_output_contains 'SERVER  = ok99'
 }
@@ -180,8 +182,9 @@ run_ok_master_debug() {
 @test "-D enables debug output" {
   create_server_symlinks "$TEST_TEMP_DIR" ok0
   create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
-  run timeout 1s ./ok0 -D uptime 2>&1 || true
+  run ./ok0 -D uptime
   # Debug output includes "Connection parameters"
   assert_output_contains "Connection parameters"
 }
@@ -319,9 +322,10 @@ run_ok_master_debug() {
 # ==============================================================================
 # Hardening: input that could become an ssh option or run a command
 # ==============================================================================
-# ssh is /usr/bin/ssh (not mockable), so each probe plants a ProxyCommand or an
-# arithmetic subscript that creates a file if the guard is missing. --no-relay
-# keeps a relay.conf on the test machine out of the picture.
+# Each probe either checks the argv that reaches the mock ssh (-- must come
+# before the destination) or plants an arithmetic subscript that creates a file
+# if the guard is missing. --no-relay keeps a relay.conf on the test machine
+# out of the picture.
 
 @test "-u value that starts with a dash is rejected before ssh runs" {
   create_server_symlinks "$TEST_TEMP_DIR" ok0
@@ -345,10 +349,12 @@ run_ok_master_debug() {
 @test "a remote command that starts with a dash is never read as an ssh option" {
   create_server_symlinks "$TEST_TEMP_DIR" ok0
   create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
-  # Without -- before the destination, ssh parses later words as options again
-  run timeout 20s ./ok0 --no-relay -- "-oProxyCommand=touch ${TEST_TEMP_DIR}/pwned #"
-  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  # Without -- before the destination, ssh parses later words as options again,
+  # and the real ssh would run this ProxyCommand locally
+  run ./ok0 --no-relay -- "-oProxyCommand=touch pwned #"
+  assert_mock_called SSH_CALL ' -- [^ ]*@server0\.test\.local -oProxyCommand=touch pwned #'
 }
 
 @test "debug output shows -- before the ssh destination" {

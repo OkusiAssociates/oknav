@@ -38,9 +38,10 @@ setup_oknav_env() {
   # Copy oknav script
   copy_script oknav "${TEST_TEMP_DIR}"
 
-  # Set up mocks
+  # Set up mocks; the launcher stubs keep the mock sudo off the installed ones
   create_mock_sudo
   create_mock_timeout
+  create_mock_launcher "${servers[@]}"
 }
 
 # ==============================================================================
@@ -119,6 +120,7 @@ setup_oknav_env() {
     "ok2.test.local ok2"
   create_mock_sudo
   create_mock_timeout
+  create_mock_launcher ok0 ok1 ok2
   copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -324,6 +326,7 @@ setup_oknav_env() {
     "ok2.test.local ok2 (oknav)"
   create_mock_sudo
   create_mock_timeout
+  create_mock_launcher ok0 ok1 ok2
   copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -340,6 +343,7 @@ setup_oknav_env() {
     "dev.test.local okdev (oknav,local-only:some-other-host)"
   create_mock_sudo
   create_mock_timeout
+  create_mock_launcher ok0 okdev
   copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -355,6 +359,7 @@ setup_oknav_env() {
     "dev.test.local okdev (oknav,local-only:$(hostname))"
   create_mock_sudo
   create_mock_timeout
+  create_mock_launcher ok0 okdev
   copy_script oknav "${TEST_TEMP_DIR}"
   cd "$TEST_TEMP_DIR" || return 1
 
@@ -924,6 +929,7 @@ EOF
 
 @test "oknav list -R shows reachability status" {
   setup_oknav_env ok0
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   # With -R flag, output should include reachability status
   # (will show ✗ since test hosts don't exist)
@@ -936,6 +942,7 @@ EOF
 
 @test "oknav list --reachable shows reachability status" {
   setup_oknav_env ok0
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   OKNAV_TARGET_DIR="$TEST_TEMP_DIR" run timeout 10 ./oknav list --reachable
   ((status == 0))
@@ -962,6 +969,7 @@ EOF
 
 @test "oknav list --reachable output format is aligned" {
   setup_oknav_env ok0 ok1
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   OKNAV_TARGET_DIR="$TEST_TEMP_DIR" run timeout 15 ./oknav list --reachable
   ((status == 0))
@@ -981,6 +989,7 @@ EOF
 
 @test "oknav list -R -p runs parallel reachability check" {
   setup_oknav_env ok0 ok1
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   OKNAV_TARGET_DIR="$TEST_TEMP_DIR" run timeout 15 ./oknav list -R -p
   ((status == 0))
@@ -991,6 +1000,7 @@ EOF
 
 @test "oknav list --reachable --parallel works with long form" {
   setup_oknav_env ok0
+  create_mock_ssh
   cd "$TEST_TEMP_DIR" || return 1
   OKNAV_TARGET_DIR="$TEST_TEMP_DIR" run timeout 10 ./oknav list --reachable --parallel
   ((status == 0))
@@ -1011,6 +1021,7 @@ EOF
 
 @test "oknav list -Rp renders ✗ for a host whose result file is absent" {
   setup_oknav_env ok0 ok1 ok2
+  create_mock_ssh
   # Pin RUN_DIR to a known path so we can deterministically block one host's
   # probe result. Mock mktemp -d to return our fixed dir; pass other calls through.
   local run_dir="${TEST_TEMP_DIR}/runtime/oknav.fixed"
@@ -1249,12 +1260,15 @@ EOF
 
 @test "list -R never hands ssh a launcher name as an option" {
   setup_oknav_env ok0
+  create_mock_ssh
   # An ad-hoc launcher is any symlink to ok_master; its file name is the host
   mkdir -p "${TEST_TEMP_DIR}/bin"
   ln -s ok_master "${TEST_TEMP_DIR}/bin/-oProxyCommand=touch pwned"
   cd "$TEST_TEMP_DIR" || return 1
-  run env OKNAV_TARGET_DIR="${TEST_TEMP_DIR}/bin" timeout 30s ./oknav list -R
-  [[ ! -e ${TEST_TEMP_DIR}/pwned ]]
+  run env OKNAV_TARGET_DIR="${TEST_TEMP_DIR}/bin" ./oknav list -R
+  # The name must reach ssh only after --, which ends ssh's options; without
+  # it, the real ssh runs the ProxyCommand locally
+  assert_mock_called SSH_CALL ' -- -oProxyCommand=touch pwned hostname'
 }
 
 @test "a sequential run stopped by SIGTERM exits 143, not 0" {

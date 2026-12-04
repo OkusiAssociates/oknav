@@ -11,7 +11,7 @@ niche, **LOW** = polish.
 
 ## MED — Hardcoded `/usr/bin/ssh` in `ok_master`
 
-**Where:** `ok_master:209`, `ok_master:214`, `ok_master:219`
+**Where:** `ok_master:237`, `ok_master:255`, `ok_master:264`
 
 **Issue:** Three `exec /usr/bin/ssh ...` calls bypass `$PATH`. Tests cannot
 mock SSH for ok_master via the standard PATH-based mock pattern used
@@ -21,6 +21,13 @@ than the actual exec/failover behaviour.
 **Suggested fix:** Use `command -v ssh` once at script load to resolve the
 binary, then invoke via that variable. Preserves portability and makes the
 relay-failover path mockable end-to-end.
+
+**Status (2026-12-04): resolved for the tests; the absolute path stays.**
+`copy_script` (tests/test_helper.bash) rewrites `/usr/bin/ssh` to `ssh` in
+the test copies, which put `MOCK_BIN` first in their pinned PATH, so the mock
+ssh runs. ok_master keeps the absolute path on purpose: launcher names are
+arbitrary file names and the launcher directory leads the pinned PATH, so a
+bare `ssh`, or `command -v ssh`, could find a launcher named `ssh`.
 
 ---
 
