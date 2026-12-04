@@ -291,7 +291,11 @@ env var \(em override relay (set to
 .B none
 to disable)
 .IP 4. 4
-.I /etc/oknav/relay.conf
+.I relay.conf
+in
+.B $OKNAV_CONF_DIR
+(default
+.IR /etc/oknav )
 \(em persistent machine-specific default
 .IP 5. 4
 No relay configured \(em direct connection only
@@ -328,8 +332,12 @@ Server mappings are defined in
 which is searched in this order:
 .B $OKNAV_HOSTS_CONF
 (env override), then
-.I /etc/oknav/hosts.conf
-(system-wide), then the script directory (development).
+.I hosts.conf
+in
+.B $OKNAV_CONF_DIR
+(system-wide, default
+.IR /etc/oknav ),
+then the script directory (development).
 .PP
 .RS
 .I FQDN
@@ -455,6 +463,21 @@ Command not found.
 Override default SSH connect timeout, in whole seconds. Default is 10.
 Any other value exits 22.
 .TP
+.B OKNAV_CONF_DIR
+Directory searched for
+.I hosts.conf
+and
+.IR relay.conf .
+Default is
+.IR /etc/oknav .
+.BR sudo (8)
+normally drops it, as it does
+.BR OKNAV_HOSTS_CONF ,
+so the launchers
+.B oknav
+runs through sudo use
+.IR /etc/oknav .
+.TP
 .B OKNAV_HOSTS_CONF
 Override path to hosts.conf. Primarily used for testing.
 Takes precedence over default search paths.
@@ -513,7 +536,10 @@ constraint checking comes from
 .SH FILES
 .TP
 .I /etc/oknav/hosts.conf
-System-wide server configuration file defining FQDNs, aliases, and options.
+System-wide server configuration file defining FQDNs, aliases, and options
+(read from
+.B $OKNAV_CONF_DIR
+when that is set).
 This is the primary configuration location after installation.
 Existing files are preserved during
 .BR "make install" ;
@@ -522,7 +548,9 @@ if missing,
 is installed as a template.
 .TP
 .I /etc/oknav/relay.conf
-Optional relay failover host for ok_master. First non-blank, non-comment
+Optional relay failover host for ok_master (read from
+.B $OKNAV_CONF_DIR
+when that is set). First non-blank, non-comment
 line is used as the SSH relay target. See
 .B Relay Failover
 above.

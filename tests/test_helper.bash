@@ -56,6 +56,11 @@ setup() {
   # Set SCRIPT_NAME for common.inc.sh (required before sourcing)
   export SCRIPT_NAME="test"
 
+  # Point the system config directory (hosts.conf, relay.conf) at a per-test
+  # directory, empty unless a test writes there, so the test machine's own
+  # /etc/oknav never takes part
+  export OKNAV_CONF_DIR="${TEST_TEMP_DIR}/etc-oknav"
+
   create_guard_mocks || return 1
 }
 
@@ -74,8 +79,8 @@ teardown() {
   # Restore hostname
   export HOSTNAME="${ORIG_HOSTNAME}"
 
-  # Clear hosts.conf override
-  unset OKNAV_HOSTS_CONF
+  # Clear the config overrides
+  unset OKNAV_HOSTS_CONF OKNAV_CONF_DIR
 
   # Clean up temp directory
   if [[ -n "$TEST_TEMP_DIR" && -d "$TEST_TEMP_DIR" ]]; then
@@ -270,7 +275,7 @@ create_hosts_conf() {
   } > "${target_dir}/hosts.conf" \
     || { >&2 echo "create_hosts_conf: cannot write ${target_dir}/hosts.conf"; return 1; }
 
-  # Export override so tests use this hosts.conf instead of /etc/oknav/hosts.conf
+  # Export override so tests use this hosts.conf, whatever OKNAV_CONF_DIR holds
   export OKNAV_HOSTS_CONF="${target_dir}/hosts.conf"
 }
 

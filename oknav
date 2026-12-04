@@ -249,8 +249,9 @@ HELP
     shift
   done
 
-  # Load hosts.conf (auto-detects /etc/oknav/ or script directory); it drops
-  # any alias that is not a bare file name, so each one below is a safe path
+  # Load hosts.conf (auto-detects OKNAV_CONF_DIR, default /etc/oknav, or the
+  # script directory); it drops any alias that is not a bare file name, so
+  # each one below is a safe path
   #shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
   load_hosts_conf || return 1  # load_hosts_conf has printed the reason
 
@@ -718,8 +719,9 @@ fi
 # If no command provided, show usage
 (($#)) || { >&2 usage; exit 1; }
 
-# Load hosts.conf configuration (auto-detects /etc/oknav/ or script directory);
-# it drops any alias that is not a bare file name, so sudo only ever gets one
+# Load hosts.conf configuration (auto-detects OKNAV_CONF_DIR, default
+# /etc/oknav, or the script directory); it drops any alias that is not a bare
+# file name, so sudo only ever gets one
 #shellcheck disable=SC2119  # $1 is optional: called bare, load_hosts_conf finds hosts.conf itself
 load_hosts_conf || die 1  # load_hosts_conf has printed the reason
 

@@ -56,7 +56,7 @@ readonly _OKNAV_COMMON_LOADED=1
 
 # Global configuration
 ### VERSION managed by version
-declare -r VERSION=2.3.15
+declare -r VERSION=2.3.16
 ###
 
 # Set up runtime directory for temporary files
@@ -88,7 +88,7 @@ fi
 # Messaging Functions
 # Output gating: vecho/info/success require VERBOSE=1; warn/error always output;
 #   debug requires DEBUG=1 (independent of VERBOSE).
-# Streams: vecho → stdout, all others → stderr.
+# Streams: every message goes to stderr, so $(cmd) never captures one.
 # Prefixes: ◉ info, ▲ warn, ✓ success, ✗ error, 'DEBUG:' for debug.
 # ------------------------------------------------------------------------------
 # _msg() interpolates $SCRIPT_NAME and $1 into the printf format string
@@ -104,8 +104,7 @@ error()   { _msg "$RED✗$NC" "$@"; }
 die()     { (($# < 2)) || error "${@:2}"; exit "${1:-1}"; }
 # Optional:
 warn()    { _msg "$YELLOW▲$NC" "$@"; }
-#vecho()   { ((VERBOSE)) || return 0; _msg '' "$@"; }
-vecho()   { ((VERBOSE)) || return 0; printf "$SCRIPT_NAME: %s\n" "$@"; }     # Verbose echo (stdout)
+vecho()   { ((VERBOSE)) || return 0; _msg '' "$@"; }
 info()    { ((VERBOSE)) || return 0; _msg "$CYAN◉$NC" "$@"; }
 success() { ((VERBOSE)) || return 0; _msg "$GREEN✓$NC" "$@"; }
 debug()   { ((DEBUG)) || return 0; _msg "${RED}DEBUG:$NC" "$@"; }
@@ -165,7 +164,8 @@ valid_alias() { [[ ${1:-} =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; }
 
 # ------------------------------------------------------------------------------
 # find_hosts_conf() - Locate hosts.conf
-# Search order: $OKNAV_HOSTS_CONF → /etc/oknav/ → $SCRIPT_DIR
+# Search order: $OKNAV_HOSTS_CONF → $OKNAV_CONF_DIR (default /etc/oknav)
+#   → $SCRIPT_DIR
 # Returns: 0 found (path on stdout), 1 not found
 # ------------------------------------------------------------------------------
 find_hosts_conf() {
@@ -175,7 +175,8 @@ find_hosts_conf() {
     return 0
   fi
   local -- config
-  for config in /etc/oknav/hosts.conf "${SCRIPT_DIR:-$(dirname -- "$0")}/hosts.conf"; do
+  for config in "${OKNAV_CONF_DIR:-/etc/oknav}/hosts.conf" \
+    "${SCRIPT_DIR:-$(dirname -- "$0")}/hosts.conf"; do
     [[ -f $config ]] && { echo "$config"; return 0; } ||:
   done
   return 1
@@ -199,7 +200,7 @@ load_hosts_conf() {
   # Auto-detect hosts.conf if not provided
   if [[ -z $hosts_file ]]; then
     hosts_file=$(find_hosts_conf) || {
-      error 'hosts.conf not found in /etc/oknav/ or script directory'
+      error "hosts.conf not found in ${OKNAV_CONF_DIR:-/etc/oknav}/ or script directory"
       return 1
     }
   fi

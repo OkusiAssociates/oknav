@@ -41,13 +41,49 @@ run_relay_debug() {
 # ==============================================================================
 
 @test "no relay configured shows RELAY = <none> in debug output" {
-  # Skip if system has /etc/oknav/relay.conf — path is hardcoded in ok_master
-  # so we can't isolate this test from system config without main code changes.
-  # See NOTES-IMPROVEMENTS.md for the related improvement (env override).
-  [[ -f /etc/oknav/relay.conf ]] && skip "system /etc/oknav/relay.conf present (hardcoded path; see NOTES-IMPROVEMENTS.md)"
+  # setup points OKNAV_CONF_DIR at an empty directory: no relay.conf
   unset OKNAV_RELAY
   run_relay_debug ok0 uptime
   assert_output_contains 'RELAY   = <none>'
+}
+
+# ==============================================================================
+# relay.conf in OKNAV_CONF_DIR (default /etc/oknav)
+# ==============================================================================
+
+# Helper: write relay.conf lines into the test's OKNAV_CONF_DIR
+write_relay_conf() {
+  mkdir -p -- "$OKNAV_CONF_DIR"
+  printf '%s\n' "$@" > "${OKNAV_CONF_DIR}/relay.conf"
+}
+
+@test "relay.conf in OKNAV_CONF_DIR sets RELAY, skipping comments and blanks" {
+  unset OKNAV_RELAY
+  write_relay_conf '# relay for WG outages' '' 'relay-file.example.com  trailing words'
+  run_relay_debug ok0 uptime
+  assert_output_contains 'RELAY   = relay-file.example.com'
+}
+
+@test "--relay and OKNAV_RELAY both beat relay.conf" {
+  write_relay_conf 'relay-file.example.com'
+  export OKNAV_RELAY=env-relay.example.com
+  run_relay_debug ok0 uptime
+  assert_output_contains 'RELAY   = env-relay.example.com'
+  run_relay_debug ok0 --relay flag-relay.example.com uptime
+  assert_output_contains 'RELAY   = flag-relay.example.com'
+}
+
+@test "a malformed relay in relay.conf exits 22 before any ssh" {
+  unset OKNAV_RELAY
+  write_relay_conf 'relay.example.com;touch-pwned'
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local  ok0"
+  create_mock_ssh
+  cd "$TEST_TEMP_DIR" || return 1
+  run ./ok0 uptime
+  ((status == 22))
+  assert_output_contains 'Invalid relay host'
+  assert_mock_not_called SSH_CALL
 }
 
 # ==============================================================================

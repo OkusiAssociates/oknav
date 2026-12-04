@@ -193,10 +193,12 @@ load test_helper
   [[ -z "$output" ]]
 }
 
-@test "vecho() outputs to stdout (not stderr) when VERBOSE=1" {
-  # Capture stdout only; redirect stderr to /dev/null to verify vecho writes stdout.
-  run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; vecho "verbose stdout" 2>/dev/null'
-  assert_output_contains "verbose stdout"
+@test "vecho() writes to stderr, not stdout, when VERBOSE=1" {
+  # A status message on stdout would be captured as data by $(cmd) (BCS0702)
+  run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; vecho "verbose msg" 2>/dev/null'
+  [[ -z "$output" ]]
+  run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; vecho "verbose msg" 2>&1 >/dev/null'
+  assert_output_contains "verbose msg"
 }
 
 @test "warn() outputs even when VERBOSE=0 (no gate)" {

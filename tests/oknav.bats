@@ -1056,9 +1056,9 @@ EOF
 # ==============================================================================
 # find_hosts_conf() Priority Tests
 # ==============================================================================
-# common.inc.sh:160 priority order: $OKNAV_HOSTS_CONF → /etc/oknav/hosts.conf
-# → $SCRIPT_DIR/hosts.conf. Only the env override and SCRIPT_DIR fallback can
-# be tested without root; /etc/oknav/ priority is documented in NOTES-IMPROVEMENTS.
+# find_hosts_conf priority: $OKNAV_HOSTS_CONF → $OKNAV_CONF_DIR/hosts.conf
+# (default /etc/oknav) → $SCRIPT_DIR/hosts.conf. setup points OKNAV_CONF_DIR at
+# an empty per-test directory, so the test machine's /etc/oknav never takes part.
 
 @test "find_hosts_conf: OKNAV_HOSTS_CONF env wins over script-dir hosts.conf" {
   # Place a script-dir file with one alias, and an env-pointed file with another.
@@ -1077,8 +1077,8 @@ EOF
 }
 
 @test "find_hosts_conf: env override pointing to non-existent file falls through" {
-  # Env points to missing file → must fall back to next available source.
-  # If /etc/oknav/hosts.conf exists on the system that wins; otherwise script dir.
+  # Env points to missing file → must fall back to the next source: with
+  # nothing in OKNAV_CONF_DIR, that is the script dir.
   echo "from-script-dir.local  scriptsrv" > "${TEST_TEMP_DIR}/hosts.conf"
 
   run bash -c '
@@ -1088,15 +1088,25 @@ EOF
     find_hosts_conf
   '
   ((status == 0))
-  # On a system without /etc/oknav/hosts.conf, expect script-dir result;
-  # otherwise expect /etc/oknav/hosts.conf. Both are valid depending on env.
-  [[ "$output" == "${TEST_TEMP_DIR}/hosts.conf" \
-     || "$output" == "/etc/oknav/hosts.conf" ]]
+  [[ "$output" == "${TEST_TEMP_DIR}/hosts.conf" ]]
 }
 
-@test "find_hosts_conf: SCRIPT_DIR fallback when no env and no /etc/oknav/" {
-  # Skip if system /etc/oknav/hosts.conf exists — it would take priority.
-  [[ -f /etc/oknav/hosts.conf ]] && skip "system /etc/oknav/hosts.conf would shadow SCRIPT_DIR fallback"
+@test "find_hosts_conf: hosts.conf in OKNAV_CONF_DIR beats the script dir" {
+  echo "from-script-dir.local  scriptsrv" > "${TEST_TEMP_DIR}/hosts.conf"
+  mkdir -p "$OKNAV_CONF_DIR"
+  echo "from-conf-dir.local  confsrv" > "${OKNAV_CONF_DIR}/hosts.conf"
+
+  run bash -c '
+    export SCRIPT_NAME=test SCRIPT_DIR="'"$TEST_TEMP_DIR"'"
+    unset OKNAV_HOSTS_CONF
+    source "'"${PROJECT_DIR}"'/common.inc.sh"
+    find_hosts_conf
+  '
+  ((status == 0))
+  [[ "$output" == "${OKNAV_CONF_DIR}/hosts.conf" ]]
+}
+
+@test "find_hosts_conf: SCRIPT_DIR fallback when no env and nothing in OKNAV_CONF_DIR" {
   echo "fallback.local  fb" > "${TEST_TEMP_DIR}/hosts.conf"
 
   run bash -c '

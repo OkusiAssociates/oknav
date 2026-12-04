@@ -95,7 +95,7 @@ adhoc.example.com     adhoc
 - **Alias names**: Bare file names only: letters, digits, `.`, `_` and `-`, not starting with `.` or `-`. Each alias becomes a symlink in `/usr/local/bin` and a command run through sudo, so any other alias is ignored with a warning.
 - **Combined options**: Separate with commas: `(oknav,local-only:myhost)`; empty `()` means no options
 - **Ad-hoc entries**: Servers without `(oknav)` are accessible but not in cluster
-- **Config priority**: `$OKNAV_HOSTS_CONF` > `/etc/oknav/hosts.conf` > `$SCRIPT_DIR/hosts.conf`
+- **Config priority**: `$OKNAV_HOSTS_CONF` > `hosts.conf` in `$OKNAV_CONF_DIR` (default `/etc/oknav`) > `$SCRIPT_DIR/hosts.conf`
 
 ## Usage
 
@@ -143,7 +143,7 @@ When an SSH connection fails, ok_master can automatically retry through a relay 
 | 1 | `--no-relay` flag | Disable relay for this invocation |
 | 2 | `--relay HOST` / `-R HOST` flag | Override relay for this invocation |
 | 3 | `OKNAV_RELAY` env var | Override relay (set to `none` to disable) |
-| 4 | `/etc/oknav/relay.conf` | Persistent machine-specific default |
+| 4 | `relay.conf` in `$OKNAV_CONF_DIR` (default `/etc/oknav`) | Persistent machine-specific default |
 | 5 | No relay configured | Direct connection only (original behavior) |
 
 **relay.conf format**: First non-blank, non-comment line; first word is used as the SSH target (hostname, `user@host`, or SSH config Host name).
@@ -386,6 +386,7 @@ bats tests/oknav.bats --filter "parallel"
 
 | Variable | Description |
 |----------|-------------|
+| `OKNAV_CONF_DIR` | Directory searched for `hosts.conf` and `relay.conf` (default: `/etc/oknav`); sudo normally drops it, so launchers run by `oknav` use `/etc/oknav` |
 | `OKNAV_CONNECT_TIMEOUT` | Override default SSH connect timeout in whole seconds (default: 10); any other value exits 22 |
 | `OKNAV_HOSTS_CONF` | Override hosts.conf location |
 | `OKNAV_RELAY` | Override relay host for ok_master (set to `none` to disable) |

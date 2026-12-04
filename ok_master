@@ -9,9 +9,9 @@
 #
 # When the SSH connection itself fails, optionally retries through a relay
 # host via ProxyCommand (ssh -W). A command that ran and then ended badly is
-# never retried. Relay configured via /etc/oknav/relay.conf,
-# OKNAV_RELAY env, --relay flag, or disabled with --no-relay. See show_help
-# for priority order.
+# never retried. Relay configured via relay.conf in OKNAV_CONF_DIR (default
+# /etc/oknav), OKNAV_RELAY env, --relay flag, or disabled with --no-relay. See
+# show_help for priority order.
 #
 # Resolution order:
 #   1. Look up symlink name in hosts.conf → FQDN
@@ -86,7 +86,8 @@ Options:
 Relay Failover:
   If the SSH connection fails, retry via ProxyCommand (ssh -W) through a relay.
   A command that ran and then failed (even with exit 255) is never re-run.
-  Priority: --relay flag > OKNAV_RELAY env > /etc/oknav/relay.conf
+  Priority: --relay flag > OKNAV_RELAY env > relay.conf in OKNAV_CONF_DIR
+  (default /etc/oknav).
   Set OKNAV_RELAY=none to disable. Use non-WG endpoints for WG outages.
 
 Examples:
@@ -148,7 +149,9 @@ fi
 # ------------------------------------------------------------------------------
 # get_relay() - Resolve relay host from CLI flag, env var, or config file
 # Returns: 0 with relay host on stdout, 1 if no relay configured
-# Priority: --relay flag → OKNAV_RELAY env → /etc/oknav/relay.conf
+# Priority: --relay flag → OKNAV_RELAY env → $OKNAV_CONF_DIR/relay.conf
+#   (default /etc/oknav). The value is validated by the caller, wherever it
+#   came from, before it enters a ProxyCommand.
 # ------------------------------------------------------------------------------
 get_relay() {
   # CLI flag already set RELAY — return it
@@ -160,7 +163,7 @@ get_relay() {
     return 0
   fi
   # Config file
-  local -- conf=/etc/oknav/relay.conf
+  local -- conf="${OKNAV_CONF_DIR:-/etc/oknav}/relay.conf"
   [[ -f $conf ]] || return 1
   local -- line
   while IFS= read -r line; do

@@ -43,6 +43,13 @@ runner — see the `skip` in `tests/relay.bats:test 1`.
 **Suggested fix:** Add `OKNAV_RELAY_CONF` env override (mirrors the existing
 `OKNAV_HOSTS_CONF` pattern in `common.inc.sh:162`).
 
+**Status (2026-12-04): resolved with `OKNAV_CONF_DIR`.** One directory
+override, default `/etc/oknav`, read by both `get_relay()` (relay.conf) and
+`find_hosts_conf()` (hosts.conf), so it also lifts the matching hosts.conf
+skip. The test setup points it at an empty per-test directory, so no test
+reads the runner's `/etc/oknav`; both skips are gone. A relay read from the
+file passes the same exit-22 check as `--relay` and `OKNAV_RELAY`.
+
 ---
 
 ## MED — Duplicate `ok_master` path resolution
