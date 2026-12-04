@@ -56,7 +56,7 @@ readonly _OKNAV_COMMON_LOADED=1
 
 # Global configuration
 ### VERSION managed by version
-declare -r VERSION=2.3.16
+declare -r VERSION=2.3.17
 ###
 
 # Set up runtime directory for temporary files
@@ -113,10 +113,12 @@ debug()   { ((DEBUG)) || return 0; _msg "${RED}DEBUG:$NC" "$@"; }
 # ------------------------------------------------------------------------------
 # noarg() - Validate that an option has a following argument
 # Args: "$@" (original positional args from option-parsing loop)
-# Exits 22 if no argument follows the current option
+# Returns 22 (message printed) if no argument follows the current option; a
+#   library function returns rather than exits, and under the callers' set -e
+#   the bare call below still ends the script with 22
 # Usage: -x|--exclude) noarg "$@"; shift; VAR=$1 ;;
 # ------------------------------------------------------------------------------
-noarg() { (($# > 1)) || die 22 "Option ${1@Q} requires an argument"; }
+noarg() { (($# > 1)) || { error "Option ${1@Q} requires an argument"; return 22; }; }
 
 
 # ------------------------------------------------------------------------------

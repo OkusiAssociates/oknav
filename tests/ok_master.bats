@@ -337,6 +337,20 @@ run_ok_master_debug() {
   assert_output_contains "Invalid user"
 }
 
+@test "an ok_master option missing its value exits 22 before any ssh" {
+  create_server_symlinks "$TEST_TEMP_DIR" ok0
+  create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"
+  create_mock_ssh
+  cd "$TEST_TEMP_DIR" || return 1
+  local -- opt
+  for opt in -u -c -R; do
+    run ./ok0 "$opt"
+    ((status == 22))
+    assert_output_contains "Option '${opt}' requires an argument"
+  done
+  assert_mock_not_called SSH_CALL
+}
+
 @test "an unusable USER from the environment is rejected" {
   create_server_symlinks "$TEST_TEMP_DIR" ok0
   create_hosts_conf "$TEST_TEMP_DIR" "server0.test.local ok0"

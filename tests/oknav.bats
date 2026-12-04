@@ -1192,6 +1192,18 @@ EOF
   assert_output_contains "OKNAV_CONNECT_TIMEOUT"
 }
 
+@test "an oknav option missing its value exits 22 and runs nothing" {
+  setup_oknav_env ok0
+  cd "$TEST_TEMP_DIR" || return 1
+  local -- opt
+  for opt in -t -c -x; do
+    run ./oknav "$opt"
+    ((status == 22))
+    assert_output_contains "Option '${opt}' requires an argument"
+  done
+  assert_mock_not_called SUDO_CALL
+}
+
 @test "a leading zero in TIMEOUT or -t means decimal, not octal" {
   setup_oknav_env ok0
   create_mock_launcher ok0

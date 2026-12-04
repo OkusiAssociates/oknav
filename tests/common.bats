@@ -188,6 +188,17 @@ load test_helper
   assert_output_contains "✓"
 }
 
+@test "noarg() returns 22 with a message instead of exiting the caller's shell" {
+  # A library function must not exit the shell that sourced it (BCS0407);
+  # under the scripts' set -e, a bare noarg call still ends them with 22
+  run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh
+    noarg -t || echo "returned $?"
+    noarg -t 30 && echo "has value"'
+  assert_output_contains "Option '-t' requires an argument"
+  assert_output_contains "returned 22"
+  assert_output_contains "has value"
+}
+
 @test "vecho() is silent when VERBOSE=0" {
   run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; VERBOSE=0; vecho "verbose msg"'
   [[ -z "$output" ]]
