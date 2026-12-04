@@ -53,17 +53,19 @@ readonly _OKNAV_COMMON_LOADED=1
 
 # Global configuration
 ### VERSION managed by version
-declare -r VERSION=2.3.12
+declare -r VERSION=2.3.13
 ###
 
 # Set up runtime directory for temporary files
-# Prefers XDG_RUNTIME_DIR (typically /run/user/UID), falls back to /tmp
-declare -r RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$UID}
-if [[ ! -d $RUNTIME_DIR ]] || [[ ! -w $RUNTIME_DIR ]]; then
-  # Fall back to /tmp if runtime dir not available
-  declare -r TEMP_DIR=/tmp
-else
+# Use XDG_RUNTIME_DIR only when it is set: the login session that set it keeps
+# it alive. Do not guess /run/user/UID when it is unset (sudo, cron): that
+# directory belongs to some other session, and systemd removes it when that
+# session ends, taking our temp files with it. Fall back to /tmp.
+declare -r RUNTIME_DIR=${XDG_RUNTIME_DIR:-}
+if [[ -n $RUNTIME_DIR && -d $RUNTIME_DIR && -w $RUNTIME_DIR ]]; then
   declare -r TEMP_DIR=$RUNTIME_DIR
+else
+  declare -r TEMP_DIR=/tmp
 fi
 
 # ------------------------------------------------------------------------------

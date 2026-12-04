@@ -34,6 +34,34 @@ load test_helper
   [[ "$output" == /tmp || "$output" =~ ^/run/user/ ]]
 }
 
+# sudo and cron leave XDG_RUNTIME_DIR unset. /run/user/UID may still exist
+# then, but it belongs to some login session, and systemd removes it when that
+# session ends: temp files there can vanish mid-run.
+@test "TEMP_DIR is /tmp when XDG_RUNTIME_DIR is unset, even if /run/user/UID exists" {
+  run env -u XDG_RUNTIME_DIR bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; echo "$TEMP_DIR"'
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == /tmp ]]
+}
+
+@test "TEMP_DIR is /tmp when XDG_RUNTIME_DIR is empty" {
+  XDG_RUNTIME_DIR='' run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; echo "$TEMP_DIR"'
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == /tmp ]]
+}
+
+@test "TEMP_DIR is XDG_RUNTIME_DIR when it is set and writable" {
+  mkdir -p "${TEST_TEMP_DIR}/run"
+  XDG_RUNTIME_DIR="${TEST_TEMP_DIR}/run" run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; echo "$TEMP_DIR"'
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == "${TEST_TEMP_DIR}/run" ]]
+}
+
+@test "TEMP_DIR is /tmp when XDG_RUNTIME_DIR does not exist" {
+  XDG_RUNTIME_DIR="${TEST_TEMP_DIR}/missing" run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; echo "$TEMP_DIR"'
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == /tmp ]]
+}
+
 @test "HOSTNAME is captured from system" {
   run bash -c 'export SCRIPT_NAME=test; source '"${PROJECT_DIR}"'/common.inc.sh; echo "$HOSTNAME"'
   [[ -n "$output" ]]

@@ -387,7 +387,7 @@ bats tests/oknav.bats --filter "parallel"
 | `OKNAV_HOSTS_CONF` | Override hosts.conf location |
 | `OKNAV_RELAY` | Override relay host for ok_master (set to `none` to disable) |
 | `OKNAV_TARGET_DIR` | Override target directory for `oknav list` (defaults to `/usr/local/bin`) |
-| `XDG_RUNTIME_DIR` | Temp file location (falls back to `/tmp`) |
+| `XDG_RUNTIME_DIR` | Temp file location (falls back to `/tmp` when unset, e.g. under sudo or cron) |
 
 ### File Structure
 

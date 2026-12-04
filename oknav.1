@@ -447,9 +447,11 @@ Defaults to
 Primarily used for testing.
 .TP
 .B XDG_RUNTIME_DIR
-Used for temporary files in parallel mode. Falls back to
+Used for temporary files (parallel mode, relay failover). Falls back to
 .I /tmp
-if unavailable.
+when unset, missing or not writable; under sudo or cron it is unset, so
+.I /tmp
+is used.
 .TP
 .B USER
 Default SSH user for ok_master connections.
