@@ -479,7 +479,7 @@ EOF
 
   run ./oknav uptime
   # Timeout mock should have been called with default timeout
-  assert_mock_called "TIMEOUT_CALL" "120"
+  assert_mock_called "TIMEOUT_CALL" "180"
 }
 
 @test "custom timeout value is passed to timeout command" {

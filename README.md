@@ -174,7 +174,7 @@ oknav [OPTIONS] -- <command>    # Force command mode
 | `-p, --parallel` | Execute simultaneously |
 | `-d, --dir` | Preserve current working directory |
 | `-c, --connect-timeout SECS` | SSH connect timeout (default: 10) |
-| `-t, --timeout SECS` | Per-server execution timeout (default: 120) |
+| `-t, --timeout SECS` | Per-server execution timeout (default: 180) |
 | `-x, --exclude-host HOST` | Exclude server (repeatable) |
 | `-D, --debug` | Show server discovery details |
 | `--` | Force command mode (bypass subcommand detection) |
@@ -346,7 +346,7 @@ bats tests/oknav.bats --filter "parallel"
 | `oknav` | `-p` | Parallel execution |
 | `oknav` | `-d` | Preserve directory |
 | `oknav` | `-c SECS` | SSH connect timeout (default: 10) |
-| `oknav` | `-t SECS` | Per-server execution timeout (default: 120) |
+| `oknav` | `-t SECS` | Per-server execution timeout (default: 180) |
 | `oknav` | `-x HOST` | Exclude host (repeatable) |
 | `oknav` | `-D` | Debug mode |
 | `oknav` | `--` | Force command mode |
@@ -457,7 +457,7 @@ oknav/
 
 **Timeout errors**
 - Connect timeout (`-c`): controls SSH handshake (default: 10s)
-- Execution timeout (`-t`): per-server SSH call timeout (default: 120s)
+- Execution timeout (`-t`): per-server SSH call timeout (default: 180s)
 - Use `-c SECS` for unreachable hosts to fail fast
 - Use `-t SECS` for long-running commands
 - In sequential mode, total wall-clock can reach N × `-t SECS`

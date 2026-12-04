@@ -50,7 +50,7 @@ source "$SCRIPT_DIR"/common.inc.sh || exit 1
 # Runtime Configuration
 # ------------------------------------------------------------------------------
 declare -i PARALLEL=0              # Execution mode: 0=sequential, 1=parallel
-declare -i TIMEOUT=${TIMEOUT:-120} # Per-server execution timeout in seconds
+declare -i TIMEOUT=${TIMEOUT:-180} # Per-server execution timeout in seconds
 declare -i CONNECT_TIMEOUT=${OKNAV_CONNECT_TIMEOUT:-10}  # SSH handshake timeout
 declare -i FORCE_EXEC=0            # Force multi-execute mode (bypass subcommands)
 declare -a ok_server_excludes=()   # Servers excluded via -x option
